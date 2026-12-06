@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: dark;
+  --fcf-bg: #090a0f;
+  --fcf-panel: #11131d;
+  --fcf-panel-2: #171a27;
+  --fcf-panel-3: #1f2334;
+  --fcf-border: #252a3d;
+  --fcf-fg: #eef1f8;
+  --fcf-mute: #8c95ad;
+  --fcf-violet: #7c3aed;
+  --fcf-violet-hi: #8b5cf6;
+  --fcf-cyan: #0ea5e9;
+  --fcf-cyan-hi: #38bdf8;
+  --fcf-head: #8b5cf6;
+  --fcf-font-ui: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --fcf-font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--fcf-bg);
+  color: var(--fcf-fg);
+  font-family: var(--fcf-font-ui);
+}
+
+.font-mono-tabular {
+  font-family: var(--fcf-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b3147;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4563;
+}
+
+input[type="range"] {
+  accent-color: #8b5cf6;
+}
+
+.fcf-grad-btn {
+  background: linear-gradient(135deg, #7c3aed 0%, #0ea5e9 100%);
+}
+.fcf-grad-btn:hover {
+  background: linear-gradient(135deg, #8b5cf6 0%, #38bdf8 100%);
+}
+
+.fcf-blue-btn {
+  background: linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%);
+}
+.fcf-blue-btn:hover {
+  background: linear-gradient(135deg, #0ea5e9 0%, #38bdf8 100%);
+}
