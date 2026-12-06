@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Crown, Download, HelpCircle, Redo2, Save, Undo2, Video, Zap } from "lucide-react";
 import { engine } from "../engine/editorEngine";
+import { MEDIA_FILE_ACCEPT } from "../engine/mediaFormats";
 import type { AspectRatio, FitMode } from "../types/editor";
 import type { RecorderKind } from "./Modals";
 
@@ -332,7 +333,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       <input
         ref={fileRef}
         type="file"
-        accept="video/*,audio/*,image/*"
+        accept={MEDIA_FILE_ACCEPT}
         multiple
         hidden
         onChange={(e) => {

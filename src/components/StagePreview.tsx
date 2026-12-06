@@ -15,6 +15,7 @@ import {
   Upload,
 } from "lucide-react";
 import { GuideMode, PreviewRes, clamp, engine, fmt } from "../engine/editorEngine";
+import { MEDIA_FILE_ACCEPT } from "../engine/mediaFormats";
 import type { AspectRatio, FitMode } from "../types/editor";
 
 interface StagePreviewProps {
@@ -293,7 +294,7 @@ export const StagePreview: React.FC<StagePreviewProps> = ({
               <input
                 ref={fileRef}
                 type="file"
-                accept="video/*,audio/*,image/*"
+                accept={MEDIA_FILE_ACCEPT}
                 multiple
                 hidden
                 onChange={(e) => {

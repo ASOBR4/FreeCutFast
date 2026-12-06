@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { FX_LABEL, PRESETS, clamp, engine, fmt } from "../engine/editorEngine";
+import { AUDIO_VIDEO_ACCEPT, MEDIA_FILE_ACCEPT } from "../engine/mediaFormats";
 import type { AspectRatio, CaptionStyle, FitMode, TextAlign } from "../types/editor";
 
 interface SimpleModeViewProps {
@@ -630,7 +631,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
             <input
               ref={audioRef}
               type="file"
-              accept="audio/*,video/*"
+              accept={AUDIO_VIDEO_ACCEPT}
               multiple
               hidden
               onChange={(e) => {
@@ -761,7 +762,7 @@ export const SimpleModeView: React.FC<SimpleModeViewProps> = ({
         <input
           ref={fileRef}
           type="file"
-          accept="video/*,audio/*,image/*"
+          accept={MEDIA_FILE_ACCEPT}
           multiple
           hidden
           onChange={(e) => {

@@ -1,5 +1,27 @@
 export type MediaKind = "video" | "audio" | "image";
 
+export type VideoFormatId =
+  | "mp4"
+  | "mov"
+  | "mkv"
+  | "avi"
+  | "webm"
+  | "mpeg"
+  | "m4v"
+  | "wmv"
+  | "flv"
+  | "ts"
+  | "mxf";
+
+export type VideoCodecId =
+  | "h264"
+  | "h265"
+  | "av1"
+  | "vp9"
+  | "prores"
+  | "dnxhr"
+  | "mpeg2";
+
 export interface MediaItem {
   id: string;
   name: string;
@@ -13,6 +35,9 @@ export interface MediaItem {
   peaks?: Float32Array;
   _ab?: AudioBuffer;
   missing?: boolean;
+  container?: string;
+  codec?: string;
+  audioCodec?: string;
 }
 
 export interface Keyframe {
@@ -106,6 +131,8 @@ export type CaptionStyle =
   | "3d"
   | "gradiente"
   | "karaoke"
+  | "caixa-karaoke"
+  | "subtitulo"
   | "nenhum";
 
 export type CaptionAnim =
@@ -123,9 +150,17 @@ export type CaptionAnim =
 export type TextAlign = "left" | "center" | "right";
 export type TextCase = "original" | "upper" | "lower" | "title";
 
+export interface CaptionWord {
+  text: string;
+  start: number;
+  end: number;
+  emphasis?: boolean;
+}
+
 export interface TextOverlay {
   id: string;
   text: string;
+  words?: CaptionWord[];
   start: number;
   end: number;
   tr: string;
@@ -188,6 +223,9 @@ export interface CaptionConfig {
   fileText: string;
   fileName: string;
   shift: boolean;
+  autoPunctuate: boolean;
+  highlightKeywords: boolean;
+  keywords: string[];
   words: number;
   maxc: number;
   font: string;
@@ -221,6 +259,7 @@ export interface CaptionConfig {
 export interface ExportConfig {
   useRange: boolean;
   fmt: string;
+  codec: VideoCodecId;
   res: number;
   fps: number;
   q: string;
@@ -255,6 +294,9 @@ export interface SerializedMediaMeta {
   h: number;
   size: number;
   type: string;
+  container?: string;
+  codec?: string;
+  audioCodec?: string;
   dataUrl?: string;
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Camera,
+  Captions,
   Circle,
   Download,
   FilePlus,
@@ -9,14 +10,15 @@ import {
   Mic,
   Monitor,
   Save,
+  Sparkles,
   Square,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import {
   CAP_PRESETS,
-  FMTS,
   FPS_LIST,
   Q_LIST,
   RES_LIST,
@@ -26,12 +28,23 @@ import {
   nid,
   safeName,
 } from "../engine/editorEngine";
+import {
+  VIDEO_CODECS,
+  VIDEO_FORMATS,
+  getBestCodecForFormat,
+  getCodecSpec,
+  getCompatibleCodecs,
+  getFormatSpec,
+} from "../engine/mediaFormats";
 import type {
   CaptionAnim,
   CaptionStyle,
+  CaptionWord,
   SavedProjectMeta,
   TextAlign,
   TextCase,
+  VideoCodecId,
+  VideoFormatId,
 } from "../types/editor";
 
 /* ==================== 1. MODAL SALVAR / PROJETOS ==================== */
@@ -279,7 +292,7 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ initialTab, onClose 
   );
 };
 
-/* ==================== 2. MODAL LEGENDAS AUTOMÁTICAS & CONFIGURAÇÃO ==================== */
+/* ==================== 2. MODAL LEGENDAS INTELIGENTES ==================== */
 interface CaptionsModalProps {
   onClose: () => void;
 }
@@ -297,20 +310,28 @@ const CAP_POS_GRID = [
 ];
 
 export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
-  const cands = engine.S.clips.filter((c) => engine.clipKind(c) !== "image" && engine.mediaOf(c));
+  const cands = engine.S.clips
+    .filter((c) => engine.clipKind(c) !== "image" && engine.mediaOf(c))
+    .sort((a, b) => a.s - b.s);
   const cap = engine.S.cap;
   const sc = engine.selClip();
   if (sc && cands.includes(sc) && !cap.src) cap.src = sc.id;
-  if (!cands.some((c) => c.id === cap.src) && cands[0]) cap.src = cands[0].id;
+  if (cap.src === "__ALL__" && cands.length <= 1) {
+    cap.src = cands[0]?.id ?? null;
+  } else if (cap.src !== "__ALL__" && !cands.some((c) => c.id === cap.src)) {
+    cap.src = cands.length > 1 ? "__ALL__" : (cands[0]?.id ?? null);
+  }
 
   const [, setTick] = useState(0);
   const bump = () => setTick((x) => x + 1);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [analyzingText, setAnalyzingText] = useState(false);
   const ctlRef = useRef({ cancel: false });
   const fontRef = useRef<HTMLInputElement>(null);
 
   const allFonts = engine.getAllFonts();
+  const existingCaptions = engine.S.texts.filter((t) => t.tr === "CC").sort((a, b) => a.start - b.start);
 
   const applyPreset = (k: string) => {
     const p = CAP_PRESETS[k];
@@ -333,19 +354,85 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
     bump();
   };
 
+  const applyCurrentStyleToTimelineCaptions = () => {
+    if (!existingCaptions.length) return;
+    engine.checkpoint();
+    for (const t of existingCaptions) {
+      t.font = cap.font;
+      t.weight = cap.weight;
+      t.size = cap.size;
+      t.maxWidth = cap.maxWidth;
+      t.align = cap.align;
+      t.letterSpacing = cap.letterSpacing;
+      t.lineHeight = cap.lineHeight;
+      t.color = cap.color;
+      t.color2 = cap.color2;
+      t.style = cap.style;
+      t.strokeColor = cap.strokeColor;
+      t.strokeWidth = cap.strokeWidth;
+      t.bgColor = cap.bgColor;
+      t.bgOpacity = cap.bgOpacity;
+      t.bgRadius = cap.bgRadius;
+      t.bgPad = cap.bgPad;
+      t.glowColor = cap.glowColor;
+      t.glowSize = cap.glowSize;
+      t.anim = cap.anim;
+      t.animDur = cap.animDur;
+      t.textCase = cap.textCase;
+      t.x = cap.posX;
+      t.y = cap.posY;
+    }
+    engine.notify();
+    setStatus(`Estilo aplicado em ${existingCaptions.length} legenda(s) da timeline.`);
+    engine.toast("Estilo atualizado em todas as legendas!");
+  };
+
+  const handleSmartFormatScript = async () => {
+    if (!cap.script.trim()) {
+      setStatus("Cole ou digite um texto no roteiro antes de pontuar.");
+      return;
+    }
+    setAnalyzingText(true);
+    setStatus("Aplicando pontuação automática e identificando palavras-chave…");
+    try {
+      const res = await engine.smartFormatScript(
+        cap.script,
+        cap.lang,
+        cap.autoPunctuate,
+        cap.highlightKeywords
+      );
+      cap.script = res.text;
+      cap.keywords = res.keywords;
+      setStatus(
+        res.keywords.length
+          ? `Texto formatado! ${res.keywords.length} palavra(s)-chave identificada(s) para destaque.`
+          : "Pontuação aplicada ao roteiro com sucesso."
+      );
+      bump();
+    } catch (e) {
+      setStatus((e as Error)?.message || "Erro ao pontuar o roteiro.");
+    } finally {
+      setAnalyzingText(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (busy) {
       ctlRef.current.cancel = true;
       return;
     }
-    const c = engine.S.clips.find((x) => x.id === cap.src);
+    const targetClips =
+      cap.src === "__ALL__" && cap.mode === "speech"
+        ? cands
+        : cands.filter((x) => x.id === cap.src);
+    const c = targetClips[0] || cands[0];
     if (!c) {
       setStatus("Escolha o clipe com a fala.");
       return;
     }
     const N = cap.words,
       maxc = cap.words >= 99 ? cap.maxc : 60;
-    let chunks: Array<{ start: number; end: number; text: string }> = [];
+    let chunks: Array<{ start: number; end: number; text: string; words: CaptionWord[] }> = [];
     setBusy(true);
     ctlRef.current.cancel = false;
 
@@ -354,30 +441,91 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
         const segs = engine.parseSub(cap.fileText);
         if (!segs.length) throw new Error("Escolha um arquivo .srt ou .vtt com legendas.");
         const off = cap.shift ? c.s : 0;
-        for (const sg of segs) chunks.push(...engine.splitSeg({ start: sg.start + off, end: sg.end + off, text: sg.text }, N, maxc));
-      } else {
-        let text = "";
-        if (cap.mode === "speech") {
+        const kw = cap.highlightKeywords ? cap.keywords : [];
+        for (const sg of segs) {
+          chunks.push(...engine.splitSeg({ start: sg.start + off, end: sg.end + off, text: sg.text }, N, maxc, kw));
+        }
+      } else if (cap.mode === "speech") {
+        const allTexts: string[] = [];
+        const allKeywords = new Set<string>();
+        let lastReason = "";
+        let lastErr: Error | null = null;
+
+        for (let ci = 0; ci < targetClips.length; ci++) {
+          const clip = targetClips[ci];
+          if (targetClips.length > 1) {
+            setStatus(`Analisando clipe ${ci + 1}/${targetClips.length}: ${clip.name}…`);
+          }
           try {
-            text = await engine.recognize(c, cap.lang, setStatus, ctlRef.current);
+            const recognized = await engine.recognize(clip, cap.lang, setStatus, ctlRef.current, {
+              autoPunctuate: cap.autoPunctuate,
+              identifyWords: cap.highlightKeywords,
+            });
+            if (recognized.reason) lastReason = recognized.reason;
+            if (recognized.text) {
+              allTexts.push(recognized.text);
+              for (const kw of recognized.keywords) allKeywords.add(kw);
+              const words = recognized.text.split(/\s+/).filter(Boolean);
+              const segs = await engine.detectSpeech(clip);
+              const aligned = engine.alignWords(
+                words,
+                segs,
+                cap.highlightKeywords ? recognized.keywords : []
+              );
+              chunks.push(...engine.chunkWords(aligned, N >= 99 ? 99 : N, maxc));
+            }
           } catch (e) {
             const msg = (e as Error)?.message;
             if (msg === "cancel") throw e;
+            lastErr = e instanceof Error ? e : new Error("Não foi possível reconhecer a fala.");
+            if (targetClips.length === 1) {
+              throw new Error(
+                lastErr.message + " Você também pode colar o roteiro ou importar um arquivo .srt."
+              );
+            }
+          }
+        }
+
+        if (!allTexts.length) {
+          if (lastErr) {
             throw new Error(
-              (msg || "Não foi possível reconhecer a fala.") +
-                " Você também pode colar o roteiro ou importar um arquivo .srt."
+              lastErr.message + " Você também pode colar o roteiro ou importar um arquivo .srt."
             );
           }
-          if (!text) throw new Error("Nenhuma fala audível foi detectada neste clipe.");
-          cap.script = text;
-        } else {
-          text = cap.script;
+          throw new Error(
+            lastReason
+              ? `Nenhuma fala detectada (${lastReason})`
+              : `Nenhuma fala audível foi detectada em "${c.name}".`
+          );
+        }
+        cap.script = allTexts.join(" ").replace(/\s+/g, " ").trim();
+        cap.keywords = Array.from(allKeywords);
+      } else {
+        let text = cap.script;
+        let detectedKeywords: string[] = cap.keywords || [];
+        if ((cap.autoPunctuate || cap.highlightKeywords) && text.trim()) {
+          try {
+            setStatus("Aplicando pontuação automática e identificando palavras…");
+            const polished = await engine.smartFormatScript(
+              text,
+              cap.lang,
+              cap.autoPunctuate,
+              cap.highlightKeywords
+            );
+            text = polished.text;
+            detectedKeywords = polished.keywords;
+            cap.script = text;
+            cap.keywords = detectedKeywords;
+          } catch {
+            // Keeps raw script if AI smart-text is unavailable
+          }
         }
         const words = text.split(/\s+/).filter(Boolean);
         if (!words.length) throw new Error("Digite ou cole o roteiro primeiro.");
-        setStatus("Procurando onde há voz no áudio…");
+        setStatus("Sincronizando palavras com a fala no áudio…");
         const segs = await engine.detectSpeech(c);
-        chunks = engine.chunkWords(engine.alignWords(words, segs), N >= 99 ? 99 : N, maxc);
+        const aligned = engine.alignWords(words, segs, cap.highlightKeywords ? detectedKeywords : []);
+        chunks = engine.chunkWords(aligned, N >= 99 ? 99 : N, maxc);
       }
 
       if (ctlRef.current.cancel) throw new Error("cancel");
@@ -390,6 +538,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
         engine.S.texts.push({
           id: nid(),
           text: q.text,
+          words: q.words,
           start: Math.max(0, q.start),
           end: Math.max(0, end),
           tr: "CC",
@@ -423,8 +572,10 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
         });
       });
       engine.relayout();
-      setStatus(`${chunks.length} legendas criadas na trilha Legendas. Clique em uma para editar ou arraste na prévia!`);
-      engine.toast(`${chunks.length} legendas criadas!`);
+      const kwMsg = cap.keywords.length ? ` · ${cap.keywords.length} palavra(s)-chave destacadas` : "";
+      setStatus(`${chunks.length} legendas sincronizadas na trilha Legendas${kwMsg}.`);
+      engine.toast(`${chunks.length} legendas inteligentes criadas!`);
+      bump();
     } catch (e) {
       const msg = (e as Error)?.message;
       setStatus(msg === "cancel" ? "Cancelado." : msg || "Não foi possível gerar as legendas.");
@@ -433,11 +584,99 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
     }
   };
 
+  const renderPreviewSample = () => {
+    const sampleWords = ["EDITE", "COM", "VELOCIDADE!"];
+    const formatWord = (w: string) =>
+      cap.textCase === "upper"
+        ? w.toUpperCase()
+        : cap.textCase === "lower"
+          ? w.toLowerCase()
+          : w.charAt(0) + w.slice(1).toLowerCase();
+
+    return (
+      <div className="relative h-20 rounded-xl border border-[#252A3D] bg-gradient-to-br from-[#0A0D16] via-[#13182A] to-[#0B1320] flex items-center justify-center px-4 overflow-hidden">
+        <span className="absolute top-1.5 left-2.5 text-[10px] uppercase tracking-wider text-[#6E7A91] font-semibold">
+          Prévia do estilo
+        </span>
+        <div
+          className="flex items-center gap-1.5 flex-wrap justify-center px-3 py-1 rounded-lg transition-all"
+          style={{
+            fontFamily: `"${cap.font}", sans-serif`,
+            fontWeight: cap.weight || 700,
+            fontSize: `${Math.min(24, Math.max(13, cap.size * 2.1))}px`,
+            backgroundColor:
+              cap.style === "caixa" || cap.style === "subtitulo"
+                ? `${cap.bgColor}${Math.round((cap.bgOpacity ?? 0.78) * 255)
+                    .toString(16)
+                    .padStart(2, "0")}`
+                : "transparent",
+            boxShadow: cap.style === "neon" ? `0 0 14px ${cap.glowColor || "#3ee6a8"}66` : undefined,
+          }}
+        >
+          {sampleWords.map((rawW, idx) => {
+            const w = formatWord(rawW);
+            const isActive = idx === 1;
+            const isEmph = idx === 2;
+            const textColor =
+              cap.style === "caixa-karaoke" && isActive
+                ? "#090B10"
+                : cap.style === "karaoke" && isActive
+                  ? cap.color2
+                  : isEmph && cap.highlightKeywords
+                    ? cap.color2
+                    : cap.style === "gradiente"
+                      ? undefined
+                      : cap.color;
+
+            return (
+              <span
+                key={idx}
+                className={cap.style === "caixa-karaoke" && isActive ? "px-1.5 py-0.5 rounded-md scale-105" : ""}
+                style={{
+                  color: textColor,
+                  backgroundColor: cap.style === "caixa-karaoke" && isActive ? cap.color2 : "transparent",
+                  backgroundImage:
+                    cap.style === "gradiente"
+                      ? `linear-gradient(180deg, ${cap.color}, ${cap.color2})`
+                      : undefined,
+                  WebkitBackgroundClip: cap.style === "gradiente" ? "text" : undefined,
+                  WebkitTextFillColor: cap.style === "gradiente" ? "transparent" : undefined,
+                  textShadow:
+                    cap.style === "contorno" || cap.style === "karaoke"
+                      ? `0 2px 0 ${cap.strokeColor}, -1px -1px 0 ${cap.strokeColor}, 1px -1px 0 ${cap.strokeColor}`
+                      : cap.style === "3d"
+                        ? `2px 2px 0 ${cap.strokeColor}, 4px 4px 0 ${cap.strokeColor}`
+                        : cap.style === "neon"
+                          ? `0 0 10px ${cap.glowColor || cap.color2}`
+                          : cap.style === "sombra"
+                            ? "0 3px 8px rgba(0,0,0,0.9)"
+                            : undefined,
+                }}
+              >
+                {w}
+              </span>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#11131D] border border-[#252A3D] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-3xl bg-[#11131D] border border-[#252A3D] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#252A3D]">
-          <h3 className="text-base font-bold text-[#E7ECF3]">Legendas automáticas e configuração</h3>
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 flex items-center justify-center text-[#A78BFA]">
+              <Captions className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#E7ECF3]">Legendas inteligentes</h3>
+              <p className="text-[11px] text-[#8A96A8]">
+                Reconhecimento de fala, pontuação automática, identificação de palavras e estilos
+              </p>
+            </div>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -457,28 +696,51 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
             </div>
           ) : (
             <>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs text-[#8A96A8]">Clipe com a fala</label>
-                <select
-                  value={cap.src || ""}
-                  onChange={(e) => {
-                    cap.src = e.target.value;
-                    bump();
-                  }}
-                  className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
-                >
-                  {cands.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({engine.trackOf(c.tr)?.name} · {fmt(c.s)})
-                    </option>
-                  ))}
-                </select>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs text-[#8A96A8]">Clipe com a fala</label>
+                  <select
+                    value={cap.src || ""}
+                    onChange={(e) => {
+                      cap.src = e.target.value;
+                      bump();
+                    }}
+                    className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
+                  >
+                    {cands.length > 1 && (
+                      <option value="__ALL__">
+                        Todos os clipes com áudio ({cands.length} clipes)
+                      </option>
+                    )}
+                    {cands.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({engine.trackOf(c.tr)?.name} · {fmt(c.s)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs text-[#8A96A8]">Idioma do reconhecimento</label>
+                  <select
+                    value={cap.lang}
+                    onChange={(e) => {
+                      cap.lang = e.target.value;
+                      bump();
+                    }}
+                    className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
+                  >
+                    <option value="pt-BR">Português (Brasil)</option>
+                    <option value="pt-PT">Português (Portugal)</option>
+                    <option value="en-US">Inglês (EUA)</option>
+                    <option value="es-ES">Espanhol</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-3 border-b border-[#252A3D]">
                 {[
-                  ["script", "Tenho o roteiro"],
                   ["speech", "Reconhecer fala"],
+                  ["script", "Tenho o roteiro"],
                   ["file", "Importar .srt/.vtt"],
                 ].map(([m, lbl]) => (
                   <button
@@ -490,7 +752,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                     }}
                     className={`py-2 text-xs font-semibold border-b-2 transition-colors ${
                       cap.mode === m
-                        ? "border-[#8B5CF6] text-[#8B5CF6]"
+                        ? "border-[#8B5CF6] text-[#A78BFA]"
                         : "border-transparent text-[#8A96A8] hover:text-[#E7ECF3]"
                     }`}
                   >
@@ -499,12 +761,49 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                 ))}
               </div>
 
+              {cap.mode === "speech" && (
+                <div className="flex flex-col gap-2.5 p-3 rounded-xl bg-[#171A27]/80 border border-[#252A3D]">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#E7ECF3]">
+                    <Mic className="w-3.5 h-3.5 text-[#38BDF8]" />
+                    Transcrição automática com pontuação e destaque de palavras
+                  </div>
+                  <p className="text-[11px] text-[#8A96A8]">
+                    Extrai o áudio do clipe automaticamente, transcreve a fala com pontuação natural, identifica as palavras-chave e sincroniza na trilha Legendas.
+                  </p>
+                  {cap.script.trim() && (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] text-[#8A96A8]">Último texto reconhecido (editável)</label>
+                      <textarea
+                        rows={2}
+                        value={cap.script}
+                        onChange={(e) => {
+                          cap.script = e.target.value;
+                          bump();
+                        }}
+                        className="bg-[#11131D] border border-[#252A3D] rounded-lg px-2.5 py-1.5 text-xs text-[#E7ECF3] outline-none focus:border-[#8B5CF6]"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               {cap.mode === "script" && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs text-[#8A96A8]">Roteiro (texto falado)</label>
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs text-[#8A96A8]">Roteiro (texto falado)</label>
+                    <button
+                      type="button"
+                      disabled={analyzingText || !cap.script.trim()}
+                      onClick={handleSmartFormatScript}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-[#8B5CF6]/15 hover:bg-[#8B5CF6]/25 text-[#C4B5FD] border border-[#8B5CF6]/35 disabled:opacity-45"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      {analyzingText ? "Analisando…" : "Pontuar e identificar palavras"}
+                    </button>
+                  </div>
                   <textarea
-                    rows={4}
-                    placeholder="Cole aqui o que é dito no vídeo, na ordem. O editor encontra a voz no áudio e sincroniza as palavras."
+                    rows={3}
+                    placeholder="Cole aqui o que é dito no vídeo (mesmo sem pontuação). Você pode pontuar automaticamente com IA e sincronizar as palavras."
                     value={cap.script}
                     onChange={(e) => {
                       cap.script = e.target.value;
@@ -512,26 +811,6 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                     }}
                     className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3] outline-none focus:border-[#8B5CF6]"
                   />
-                </div>
-              )}
-
-              {cap.mode === "speech" && (
-                <div className="flex flex-col gap-2">
-                  <select
-                    value={cap.lang}
-                    onChange={(e) => {
-                      cap.lang = e.target.value;
-                      bump();
-                    }}
-                    className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
-                  >
-                    <option value="pt-BR">Português (Brasil)</option>
-                    <option value="en-US">Inglês (EUA)</option>
-                    <option value="es-ES">Espanhol</option>
-                  </select>
-                  <p className="text-[11px] text-[#8A96A8]">
-                    Extrai o áudio do clipe automaticamente, transcreve a fala e sincroniza as legendas na linha do tempo.
-                  </p>
                 </div>
               )}
 
@@ -557,50 +836,167 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                 </div>
               )}
 
-              {/* Configuração Completa de Estilo, Fontes, Posição, Tamanho e Efeitos */}
-              <div className="pt-3 border-t border-[#252A3D] flex flex-col gap-3.5">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#8A96A8]">
-                  Configuração da legenda (Estilo, Fontes, Posição e Efeitos)
-                </div>
+              {/* Inteligência de Texto: Pontuação Automática + Identificação de Palavras */}
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                <label className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#171A27] border border-[#252A3D] text-xs text-[#E7ECF3] cursor-pointer hover:border-[#8B5CF6]/50">
+                  <input
+                    type="checkbox"
+                    checked={cap.autoPunctuate}
+                    onChange={(e) => {
+                      cap.autoPunctuate = e.target.checked;
+                      bump();
+                    }}
+                    className="accent-[#8B5CF6]"
+                  />
+                  <div className="flex flex-col">
+                    <span className="font-semibold">Pontuação automática</span>
+                    <span className="text-[10px] text-[#8A96A8]">Pontos, vírgulas e maiúsculas naturais</span>
+                  </div>
+                </label>
+                <label className="flex items-center gap-2.5 p-2.5 rounded-lg bg-[#171A27] border border-[#252A3D] text-xs text-[#E7ECF3] cursor-pointer hover:border-[#38BDF8]/50">
+                  <input
+                    type="checkbox"
+                    checked={cap.highlightKeywords}
+                    onChange={(e) => {
+                      cap.highlightKeywords = e.target.checked;
+                      bump();
+                    }}
+                    className="accent-[#38BDF8]"
+                  />
+                  <div className="flex flex-col">
+                    <span className="font-semibold">Identificação de palavras</span>
+                    <span className="text-[10px] text-[#8A96A8]">Detecta e destaca termos-chave na cor 2</span>
+                  </div>
+                </label>
+              </div>
 
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-[#8A96A8]">Predefinição rápida</label>
-                    <select
-                      value={cap.preset}
-                      onChange={(e) => applyPreset(e.target.value)}
-                      className="bg-[#171A27] border border-[#252A3D] rounded-lg px-2.5 py-1.5 text-xs text-[#E7ECF3]"
-                    >
-                      {Object.keys(CAP_PRESETS).map((k) => (
-                        <option key={k} value={k}>
-                          {CAP_PRESETS[k].label}
-                        </option>
+              {/* Palavras identificadas (Keywords + Palavras da trilha) */}
+              {(cap.keywords.length > 0 || existingCaptions.length > 0) && (
+                <div className="p-3 rounded-xl bg-[#0D0F18] border border-[#252A3D] flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#A78BFA]">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Palavras identificadas
+                    </span>
+                    <span className="text-[10px] text-[#8A96A8]">
+                      Clique na palavra para ir ao tempo · ★ destaca na cor 2
+                    </span>
+                  </div>
+
+                  {existingCaptions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+                      {existingCaptions.slice(0, 18).flatMap((caption) =>
+                        engine.ensureCaptionWords(caption).map((w, wIdx) => (
+                          <span
+                            key={`${caption.id}-${wIdx}`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border transition-colors ${
+                              w.emphasis
+                                ? "bg-[#8B5CF6]/20 border-[#8B5CF6]/55 text-[#E9D5FF] font-semibold"
+                                : "bg-[#171A27] border-[#252A3D] text-[#CBD5E1]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => engine.seek(w.start)}
+                              title={`Ir para ${fmt(w.start)}`}
+                              className="hover:underline"
+                            >
+                              {w.text}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                engine.toggleCaptionWordEmphasis(caption.id, wIdx);
+                                bump();
+                              }}
+                              title="Destacar palavra na legenda"
+                              className={`text-[10px] ${w.emphasis ? "text-[#38BDF8]" : "text-[#64748B] hover:text-[#CBD5E1]"}`}
+                            >
+                              ★
+                            </button>
+                          </span>
+                        ))
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {cap.keywords.map((kw, idx) => (
+                        <span
+                          key={`${kw}-${idx}`}
+                          className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[#BAE6FD]"
+                        >
+                          {kw}
+                        </span>
                       ))}
-                    </select>
-                  </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-[#8A96A8]">Palavras por legenda</label>
-                    <select
-                      value={String(cap.words)}
-                      onChange={(e) => {
-                        cap.words = Number(e.target.value);
-                        bump();
-                      }}
-                      className="bg-[#171A27] border border-[#252A3D] rounded-lg px-2.5 py-1.5 text-xs text-[#E7ECF3]"
+              {/* Estilos de Legendas (Galeria Visual + Pré-visualização) */}
+              <div className="pt-3 border-t border-[#252A3D] flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#8A96A8]">
+                    Estilos de legendas
+                  </span>
+                  {existingCaptions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={applyCurrentStyleToTimelineCaptions}
+                      className="text-[11px] font-semibold text-[#38BDF8] hover:underline"
                     >
-                      <option value="1">1 palavra</option>
-                      <option value="2">2 palavras</option>
-                      <option value="3">3 palavras</option>
-                      <option value="4">4 palavras</option>
-                      <option value="6">até 6 palavras</option>
-                      <option value="99">Frase inteira</option>
-                    </select>
-                  </div>
+                      Aplicar estilo às {existingCaptions.length} legendas atuais
+                    </button>
+                  )}
                 </div>
 
-                {/* Fonte + Botão Adicionar Fonte + Tamanho */}
-                <div className="grid sm:grid-cols-2 gap-3">
+                {renderPreviewSample()}
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {Object.entries(CAP_PRESETS).map(([k, p]) => {
+                    const active = cap.preset === k;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => applyPreset(k)}
+                        className={`text-left p-2.5 rounded-xl border transition-all flex flex-col gap-1 ${
+                          active
+                            ? "bg-[#1A1D30] border-[#8B5CF6] shadow-[0_0_0_1px_rgba(139,92,246,0.45)]"
+                            : "bg-[#171A27] border-[#252A3D] hover:border-[#3D4663]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className="text-xs font-bold truncate"
+                            style={{
+                              fontFamily: `"${p.font}", sans-serif`,
+                              color: p.style === "caixa-karaoke" ? "#FFFFFF" : p.color,
+                              textShadow:
+                                p.style === "neon"
+                                  ? `0 0 8px ${p.color2}`
+                                  : p.style === "3d"
+                                    ? `1px 1px 0 ${p.strokeColor}`
+                                    : undefined,
+                            }}
+                          >
+                            {p.label.split("(")[0].trim()}
+                          </span>
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/20"
+                            style={{ backgroundColor: p.color2 }}
+                          />
+                        </div>
+                        <div className="text-[10px] text-[#8A96A8] truncate">
+                          {p.tag || p.style} · {p.words >= 99 ? "Frase" : `${p.words} pal.`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Fonte + Botão Adicionar Fonte + Palavras por legenda + Tamanho */}
+                <div className="grid sm:grid-cols-3 gap-3">
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between">
                       <label className="text-xs text-[#8A96A8]">Fonte</label>
@@ -609,7 +1005,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                         onClick={() => fontRef.current?.click()}
                         className="text-[11px] text-[#8B5CF6] hover:underline font-medium"
                       >
-                        + Adicionar fonte (.ttf/.otf)
+                        + Fonte
                       </button>
                       <input
                         ref={fontRef}
@@ -645,9 +1041,28 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                     </select>
                   </div>
 
+                  <div className="flex flex-col gap-1">
+                    <label className="text-xs text-[#8A96A8]">Palavras por legenda</label>
+                    <select
+                      value={String(cap.words)}
+                      onChange={(e) => {
+                        cap.words = Number(e.target.value);
+                        bump();
+                      }}
+                      className="bg-[#171A27] border border-[#252A3D] rounded-lg px-2.5 py-1.5 text-xs text-[#E7ECF3]"
+                    >
+                      <option value="1">1 palavra</option>
+                      <option value="2">2 palavras</option>
+                      <option value="3">3 palavras</option>
+                      <option value="4">4 palavras</option>
+                      <option value="6">até 6 palavras</option>
+                      <option value="99">Frase inteira</option>
+                    </select>
+                  </div>
+
                   <div className="flex flex-col gap-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-[#8A96A8]">Tamanho do texto</span>
+                      <span className="text-[#8A96A8]">Tamanho</span>
                       <span className="font-mono-tabular text-[#E7ECF3]">{cap.size.toFixed(1)}</span>
                     </div>
                     <input
@@ -665,7 +1080,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                   </div>
                 </div>
 
-                {/* Efeitos e Animação */}
+                {/* Efeitos, Animação e Cores */}
                 <div className="grid sm:grid-cols-3 gap-3">
                   <div className="flex flex-col gap-1">
                     <label className="text-xs text-[#8A96A8]">Efeito na legenda</label>
@@ -678,8 +1093,10 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                       className="bg-[#171A27] border border-[#252A3D] rounded-lg px-2.5 py-1.5 text-xs text-[#E7ECF3]"
                     >
                       <option value="contorno">Contorno</option>
-                      <option value="karaoke">Karaokê (palavra)</option>
+                      <option value="caixa-karaoke">Caixa por palavra (Pill)</option>
+                      <option value="karaoke">Karaokê (palavra ativa)</option>
                       <option value="caixa">Caixa escura</option>
+                      <option value="subtitulo">Subtítulo Cinema/Podcast</option>
                       <option value="neon">Neon / Brilho</option>
                       <option value="gradiente">Gradiente 2 cores</option>
                       <option value="3d">Bloco 3D</option>
@@ -722,7 +1139,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                       />
                     </div>
                     <div className="flex flex-col gap-1">
-                      <label className="text-xs text-[#8A96A8]">Cor 2</label>
+                      <label className="text-xs text-[#8A96A8]">Cor destaque</label>
                       <input
                         type="color"
                         value={cap.color2}
@@ -799,7 +1216,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                 </div>
               </div>
 
-              {status && <div className="text-xs text-[#8B5CF6] bg-[#8B5CF6]/10 border border-[#8B5CF6]/25 rounded-lg p-2.5">{status}</div>}
+              {status && <div className="text-xs text-[#C4B5FD] bg-[#8B5CF6]/12 border border-[#8B5CF6]/30 rounded-lg p-2.5">{status}</div>}
 
               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#252A3D]">
                 <button
@@ -807,7 +1224,7 @@ export const CaptionsModal: React.FC<CaptionsModalProps> = ({ onClose }) => {
                   onClick={handleGenerate}
                   className="px-4 py-2 rounded-lg text-xs font-semibold fcf-grad-btn text-white"
                 >
-                  {busy ? "Cancelar" : "Gerar legendas"}
+                  {busy ? "Cancelar" : "Gerar legendas inteligentes"}
                 </button>
                 <button
                   type="button"
@@ -861,12 +1278,15 @@ interface ExportModalProps {
 
 export const ExportModal: React.FC<ExportModalProps> = ({ onClose }) => {
   const E = engine.S.exp;
-  const avail = FMTS.filter((f) => engine.pickMime(f[0], 1080));
-  if (avail.length && !avail.some((f) => f[0] === E.fmt)) E.fmt = avail[0][0];
+  if (E.fmt !== "fast" && !getFormatSpec(E.fmt)) {
+    E.fmt = "fast";
+  }
+  if (!E.codec) E.codec = "h264";
 
   const [, setTick] = useState(0);
   const bump = () => setTick((x) => x + 1);
   const [hwStatus, setHwStatus] = useState("Verificando aceleração de vídeo…");
+  const [showTable, setShowTable] = useState(false);
 
   useEffect(() => {
     if (typeof VideoEncoder === "undefined") {
@@ -892,6 +1312,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({ onClose }) => {
       .catch(() => setHwStatus(""));
   }, []);
 
+  const isFast = E.fmt === "fast";
+  const fmtSpec = isFast ? getFormatSpec("mp4")! : getFormatSpec(E.fmt) || VIDEO_FORMATS[0];
+  const compatibleCodecs = isFast ? [VIDEO_CODECS[0]] : getCompatibleCodecs(fmtSpec.id);
+  const activeCodec = isFast ? "h264" : getBestCodecForFormat(fmtSpec.id, E.codec);
+  if (E.codec !== activeCodec) E.codec = activeCodec;
+  const codecSpec = getCodecSpec(activeCodec);
+
   const d = engine.dims(E.res);
   const vb = engine.vbitrate(E.res, E.fps, E.q);
   const range = engine.expRange();
@@ -901,15 +1328,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({ onClose }) => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#11131D] border border-[#252A3D] rounded-xl shadow-2xl overflow-hidden flex flex-col">
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#252A3D]">
+      <div className="w-full max-w-2xl max-h-[90vh] bg-[#11131D] border border-[#252A3D] rounded-xl shadow-2xl overflow-hidden flex flex-col">
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#252A3D] shrink-0">
           <h3 className="text-base font-bold text-[#E7ECF3]">Exportar vídeo</h3>
           <button type="button" onClick={onClose} className="p-1 rounded-lg text-[#8A96A8] hover:text-[#E7ECF3]">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 flex flex-col gap-3.5">
+        <div className="p-5 flex flex-col gap-3.5 overflow-y-auto">
           {engine.S.range && (
             <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#171A27] border border-[#252A3D]">
               <label className="flex items-center gap-2 text-xs text-[#E7ECF3] cursor-pointer">
@@ -938,22 +1365,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({ onClose }) => {
             </div>
           )}
 
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-[#8A96A8]">Formato do arquivo</label>
-            <select
-              value={E.fmt}
-              onChange={(e) => {
-                E.fmt = e.target.value;
-                bump();
-              }}
-              className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
-            >
-              {avail.map((f) => (
-                <option key={f[0]} value={f[0]}>
-                  {f[1]}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1">
+              <label className="text-xs text-[#8A96A8]">Formato do arquivo (contêiner)</label>
+              <select
+                value={E.fmt}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  E.fmt = val;
+                  if (val === "fast") {
+                    E.codec = "h264";
+                  } else {
+                    E.codec = getBestCodecForFormat(val as VideoFormatId, E.codec);
+                  }
+                  bump();
+                }}
+                className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3]"
+              >
+                <option value="fast">MP4 Rápido (.mp4) — WebCodecs / Placa de vídeo</option>
+                {VIDEO_FORMATS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name} ({f.extensions.join(", ")}) · {f.priority}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[11px] text-[#8A96A8]">
+                {isFast ? "Renderização direta em MP4 com aceleração de hardware" : fmtSpec.description}
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs text-[#8A96A8]">Codec de vídeo</label>
+              <select
+                value={activeCodec}
+                disabled={isFast}
+                onChange={(e) => {
+                  E.codec = e.target.value as VideoCodecId;
+                  bump();
+                }}
+                className="bg-[#171A27] border border-[#252A3D] rounded-lg px-3 py-2 text-xs text-[#E7ECF3] disabled:opacity-65"
+              >
+                {compatibleCodecs.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} — {c.usage}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[11px] text-[#8A96A8]">
+                {codecSpec ? `${codecSpec.name}: ${codecSpec.usage}` : ""}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -1031,13 +1492,92 @@ export const ExportModal: React.FC<ExportModalProps> = ({ onClose }) => {
               Tempo estimado: ≈ {durTxt(es.secs)} {es.rt ? "(tempo real)" : "(renderização rápida)"}
             </div>
             <div className="text-[11px] text-[#8A96A8] font-mono-tabular">
-              {d[0]}×{d[1]} · {E.fps} fps · ≈ {(vb / 1e6).toFixed(1)} Mbps · ≈{" "}
-              {mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB · {fmt(dur)}
+              .{isFast ? "mp4" : fmtSpec.primaryExt} · {codecSpec?.shortName || "H.264"} · {d[0]}×{d[1]} · {E.fps} fps · ≈{" "}
+              {(vb / 1e6).toFixed(1)} Mbps · ≈ {mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB · {fmt(dur)}
             </div>
             {hwStatus && <div className="text-[11px] text-[#8A96A8]">{hwStatus}</div>}
           </div>
 
-          <div className="flex items-center gap-2 pt-2">
+          <div className="border border-[#252A3D] rounded-lg bg-[#151824] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowTable((v) => !v)}
+              className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-[#CBD5E1] hover:text-white"
+            >
+              <span>Formatos (11) e Codecs (7) suportados para importar & exportar</span>
+              <span className="text-[11px] text-[#38BDF8]">{showTable ? "Ocultar" : "Ver tabela"}</span>
+            </button>
+            {showTable && (
+              <div className="px-3 pb-3 pt-1 grid grid-cols-1 md:grid-cols-2 gap-3 border-t border-[#252A3D] text-[11px]">
+                <div>
+                  <div className="font-semibold text-[#EEF1F8] mb-1.5">Formatos de vídeo</div>
+                  <div className="border border-[#252A3D] rounded overflow-hidden">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-[#11131D] text-[#8A96A8]">
+                        <tr>
+                          <th className="px-2 py-1 font-medium">Formato</th>
+                          <th className="px-2 py-1 font-medium">Extensão</th>
+                          <th className="px-2 py-1 font-medium">Prioridade</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#252A3D]/60 text-[#CBD5E1]">
+                        {VIDEO_FORMATS.map((f) => (
+                          <tr
+                            key={f.id}
+                            onClick={() => {
+                              E.fmt = f.id;
+                              E.codec = getBestCodecForFormat(f.id, E.codec);
+                              bump();
+                            }}
+                            className={`cursor-pointer hover:bg-[#1E2233] ${E.fmt === f.id ? "bg-[#7C3AED]/20 text-white" : ""}`}
+                          >
+                            <td className="px-2 py-1 font-semibold">{f.name}</td>
+                            <td className="px-2 py-1 font-mono-tabular">{f.extensions.join(", ")}</td>
+                            <td className="px-2 py-1">{f.priority}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div className="font-semibold text-[#EEF1F8] mb-1.5">Codecs de vídeo</div>
+                  <div className="border border-[#252A3D] rounded overflow-hidden">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-[#11131D] text-[#8A96A8]">
+                        <tr>
+                          <th className="px-2 py-1 font-medium">Codec</th>
+                          <th className="px-2 py-1 font-medium">Utilização</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#252A3D]/60 text-[#CBD5E1]">
+                        {VIDEO_CODECS.map((c) => (
+                          <tr
+                            key={c.id}
+                            onClick={() => {
+                              if (isFast) E.fmt = "mp4";
+                              const targetFmt = getFormatSpec(E.fmt)?.id || "mp4";
+                              if (!c.compatibleFormats.includes(targetFmt)) {
+                                E.fmt = c.compatibleFormats[0];
+                              }
+                              E.codec = c.id;
+                              bump();
+                            }}
+                            className={`cursor-pointer hover:bg-[#1E2233] ${activeCodec === c.id ? "bg-[#7C3AED]/20 text-white" : ""}`}
+                          >
+                            <td className="px-2 py-1 font-semibold whitespace-nowrap">{c.name}</td>
+                            <td className="px-2 py-1">{c.usage}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
               onClick={() => {
@@ -1069,7 +1609,7 @@ export const ExportResultModal: React.FC = () => {
 
   useEffect(() => {
     if (!res) return;
-    const u = URL.createObjectURL(res.blob);
+    const u = URL.createObjectURL(res.previewBlob || res.blob);
     setUrl(u);
     return () => URL.revokeObjectURL(u);
   }, [res]);
@@ -1100,6 +1640,11 @@ export const ExportResultModal: React.FC = () => {
             {filename} · {res.label} · {mb}
             {engine.S.lastDur ? ` · renderizado em ${durTxt(engine.S.lastDur)}` : ""}
           </div>
+          {res.previewBlob && (
+            <div className="text-[11px] text-[#9AA3BA]">
+              Prévia reproduzida em MP4; ao clicar em Salvar arquivo você baixa o arquivo final {res.ext.toUpperCase()}.
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"

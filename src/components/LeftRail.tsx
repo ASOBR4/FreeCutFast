@@ -24,6 +24,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { CAP_PRESETS, FX_LABEL, PRESETS, TRANS, engine, fmt } from "../engine/editorEngine";
+import { AUDIO_VIDEO_ACCEPT, MEDIA_FILE_ACCEPT } from "../engine/mediaFormats";
 import type { MediaItem } from "../types/editor";
 import type { RecorderKind } from "./Modals";
 
@@ -142,7 +143,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <input
                 ref={fileRef}
                 type="file"
-                accept="video/*,audio/*,image/*"
+                accept={MEDIA_FILE_ACCEPT}
                 multiple
                 hidden
                 onChange={(e) => {
@@ -169,7 +170,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   ref={relinkRef}
                   type="file"
                   multiple
-                  accept="video/*,audio/*,image/*"
+                  accept={MEDIA_FILE_ACCEPT}
                   hidden
                   onChange={(e) => {
                     if (e.target.files?.length) engine.relinkMissingFiles(e.target.files);
@@ -228,13 +229,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         )}
                         <div className="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-left">
                           <div className="text-[10px] font-medium text-white truncate">{m.name}</div>
-                          <div className="text-[9px] font-mono-tabular text-[#CBD5E1]">
+                          <div className="text-[9px] font-mono-tabular text-[#CBD5E1] truncate">
                             {m.kind === "image" ? (
                               <span className="inline-flex items-center gap-0.5">
-                                <ImageIcon className="w-2.5 h-2.5" /> img
+                                <ImageIcon className="w-2.5 h-2.5" /> {m.container || "IMG"}
                               </span>
                             ) : (
-                              fmt(m.dur)
+                              <>
+                                {fmt(m.dur)}
+                                {m.container ? ` · ${m.container}` : ""}
+                                {m.codec ? ` · ${m.codec}` : ""}
+                              </>
                             )}
                           </div>
                         </div>
@@ -439,7 +444,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <input
               ref={fileRef}
               type="file"
-              accept="audio/*,video/*"
+              accept={AUDIO_VIDEO_ACCEPT}
               multiple
               hidden
               onChange={(e) => {

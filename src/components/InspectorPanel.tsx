@@ -16,6 +16,7 @@ import {
   Trash2,
   Type,
   Upload,
+  Wand2,
 } from "lucide-react";
 import {
   AP_LABEL,
@@ -288,15 +289,84 @@ export const InspectorPanel: React.FC = () => {
           {textTab === "pos" && (
             <>
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs text-[#9AA3BA]">Conteúdo</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs text-[#9AA3BA]">Conteúdo</label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!t.text.trim()) return;
+                      try {
+                        const res = await engine.smartFormatScript(t.text, engine.S.cap.lang || "pt-BR", true, true);
+                        engine.checkpoint();
+                        updateText((txt) => {
+                          txt.text = res.text;
+                          txt.words = undefined;
+                          txt.words = engine.ensureCaptionWords(txt);
+                        });
+                        engine.toast("Pontuação e palavras atualizadas!");
+                      } catch (err) {
+                        engine.toast((err as Error)?.message || "Erro ao pontuar texto.");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#A78BFA] hover:underline"
+                  >
+                    <Wand2 className="w-3 h-3" />
+                    Pontuar com IA
+                  </button>
+                </div>
                 <textarea
                   rows={3}
                   value={t.text}
                   onFocus={() => engine.checkpoint()}
-                  onChange={(e) => updateText((txt) => (txt.text = e.target.value))}
+                  onChange={(e) =>
+                    updateText((txt) => {
+                      txt.text = e.target.value;
+                      txt.words = engine.ensureCaptionWords(txt);
+                    })
+                  }
                   className="w-full bg-[#171A27] border border-[#252A3D] rounded-lg px-2.5 py-2 text-xs text-[#EEF1F8] outline-none focus:border-[#8B5CF6] resize-y"
                 />
               </div>
+
+              {isCaptionTrack && (
+                <div className="flex flex-col gap-1.5 p-2.5 rounded-lg bg-[#0D0F18] border border-[#252A3D]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#A78BFA]">
+                      Palavras identificadas
+                    </span>
+                    <span className="text-[10px] text-[#8C95AD]">Clique: tempo · ★: destaque</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {engine.ensureCaptionWords(t).map((w, wIdx) => (
+                      <span
+                        key={`${t.id}-w-${wIdx}`}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border ${
+                          w.emphasis
+                            ? "bg-[#8B5CF6]/20 border-[#8B5CF6]/55 text-[#E9D5FF] font-semibold"
+                            : "bg-[#171A27] border-[#252A3D] text-[#CBD5E1]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => engine.seek(w.start)}
+                          title={`Ir para ${fmt(w.start)}`}
+                          className="hover:underline"
+                        >
+                          {w.text}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engine.toggleCaptionWordEmphasis(t.id, wIdx)}
+                          title="Destacar palavra na cor 2"
+                          className={`text-[10px] ${w.emphasis ? "text-[#38BDF8]" : "text-[#64748B] hover:text-[#CBD5E1]"}`}
+                        >
+                          ★
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex flex-col gap-1">
@@ -504,8 +574,10 @@ export const InspectorPanel: React.FC = () => {
                 value={t.style}
                 options={[
                   ["contorno", "Contorno (borda)"],
+                  ["caixa-karaoke", "Caixa por palavra (Pill)"],
                   ["karaoke", "Karaokê (palavra por palavra)"],
                   ["caixa", "Caixa de fundo"],
+                  ["subtitulo", "Subtítulo Cinema/Podcast"],
                   ["neon", "Neon / Brilho"],
                   ["gradiente", "Gradiente 2 cores"],
                   ["3d", "Bloco 3D"],
@@ -520,19 +592,23 @@ export const InspectorPanel: React.FC = () => {
                   <label className="text-xs text-[#9AA3BA]">Cor principal</label>
                   <input type="color" value={t.color} onFocus={() => engine.checkpoint()} onChange={(e) => updateText((txt) => (txt.color = e.target.value))} className="w-full h-8 bg-[#171A27] border border-[#252A3D] rounded-lg p-0.5 cursor-pointer" />
                 </div>
-                {(t.style === "gradiente" || t.style === "karaoke") && (
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-[#9AA3BA]">{t.style === "karaoke" ? "Cor palavra ativa" : "Cor 2"}</label>
-                    <input type="color" value={t.color2 || "#38bdf8"} onFocus={() => engine.checkpoint()} onChange={(e) => updateText((txt) => (txt.color2 = e.target.value))} className="w-full h-8 bg-[#171A27] border border-[#252A3D] rounded-lg p-0.5 cursor-pointer" />
-                  </div>
-                )}
-                {(t.style === "contorno" || t.style === "gradiente" || t.style === "karaoke" || t.style === "3d" || t.style === "neon") && (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-[#9AA3BA]">
+                    {t.style === "caixa-karaoke" || t.style === "karaoke"
+                      ? "Cor palavra ativa"
+                      : t.style === "gradiente"
+                        ? "Cor 2"
+                        : "Cor destaque (★)"}
+                  </label>
+                  <input type="color" value={t.color2 || "#38bdf8"} onFocus={() => engine.checkpoint()} onChange={(e) => updateText((txt) => (txt.color2 = e.target.value))} className="w-full h-8 bg-[#171A27] border border-[#252A3D] rounded-lg p-0.5 cursor-pointer" />
+                </div>
+                {(t.style === "contorno" || t.style === "gradiente" || t.style === "karaoke" || t.style === "caixa-karaoke" || t.style === "3d" || t.style === "neon") && (
                   <div className="flex flex-col gap-1">
                     <label className="text-xs text-[#9AA3BA]">Cor contorno/3D</label>
                     <input type="color" value={t.strokeColor || "#000000"} onFocus={() => engine.checkpoint()} onChange={(e) => updateText((txt) => (txt.strokeColor = e.target.value))} className="w-full h-8 bg-[#171A27] border border-[#252A3D] rounded-lg p-0.5 cursor-pointer" />
                   </div>
                 )}
-                {t.style === "caixa" && (
+                {(t.style === "caixa" || t.style === "subtitulo") && (
                   <div className="flex flex-col gap-1">
                     <label className="text-xs text-[#9AA3BA]">Cor da caixa</label>
                     <input type="color" value={t.bgColor || "#0b0d11"} onFocus={() => engine.checkpoint()} onChange={(e) => updateText((txt) => (txt.bgColor = e.target.value))} className="w-full h-8 bg-[#171A27] border border-[#252A3D] rounded-lg p-0.5 cursor-pointer" />
@@ -546,10 +622,10 @@ export const InspectorPanel: React.FC = () => {
                 )}
               </div>
 
-              {(t.style === "contorno" || t.style === "gradiente" || t.style === "karaoke" || t.style === "neon") && (
+              {(t.style === "contorno" || t.style === "gradiente" || t.style === "karaoke" || t.style === "caixa-karaoke" || t.style === "neon") && (
                 <SliderRow label="Espessura" value={t.strokeWidth ?? 12} min={0} max={28} step={1} display={String(t.strokeWidth ?? 12)} onChange={(v) => updateText((txt) => (txt.strokeWidth = v))} />
               )}
-              {t.style === "caixa" && (
+              {(t.style === "caixa" || t.style === "subtitulo") && (
                 <>
                   <SliderRow label="Opac. caixa" value={t.bgOpacity ?? 0.76} min={0.1} max={1} step={0.05} display={Math.round((t.bgOpacity ?? 0.76) * 100) + "%"} onChange={(v) => updateText((txt) => (txt.bgOpacity = v))} />
                   <SliderRow label="Raio borda" value={t.bgRadius ?? 12} min={0} max={36} step={1} display={(t.bgRadius ?? 12) + " px"} onChange={(v) => updateText((txt) => (txt.bgRadius = v))} />

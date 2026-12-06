@@ -3,6 +3,7 @@ import type {
   CaptionAnim,
   CaptionConfig,
   CaptionStyle,
+  CaptionWord,
   Clip,
   CustomFontRecord,
   ExportConfig,
@@ -15,8 +16,21 @@ import type {
   TextOverlay,
   TimeRange,
   Track,
+  VideoCodecId,
+  VideoFormatId,
 } from "../types/editor";
 import { BUILTIN_FONTS, FontOption, registerCustomFont, sanitizeFontName, warmBuiltinFonts } from "./fonts";
+import {
+  VIDEO_FORMATS,
+  detectFileExtension,
+  formatCodecBadge,
+  formatContainerLabel,
+  getBestCodecForFormat,
+  getCodecSpec,
+  getFormatSpec,
+  isKnownVideoExtension,
+  isSupportedMediaFile,
+} from "./mediaFormats";
 import {
   deleteCustomFontFromDB,
   deleteProjectFromDB,
@@ -136,17 +150,15 @@ export const Q_LIST: Array<[string, string, number]> = [
 ];
 
 export const FMTS: Array<[string, string, string]> = [
-  ["fast", "MP4 · H.264 rápido (usa a placa de vídeo)", "mp4"],
-  ["mp4", "MP4 · H.264 (YouTube, celular)", "mp4"],
-  ["webm-h264", "WebM · H.264", "webm"],
-  ["vp9", "WebM · VP9 (arquivo menor)", "webm"],
-  ["vp8", "WebM · VP8 (mais compatível)", "webm"],
+  ["fast", "MP4 · H.264 rápido (WebCodecs)", "mp4"],
+  ...VIDEO_FORMATS.map((f): [string, string, string] => [f.id, `${f.name} (${f.extensions.join(", ")})`, f.primaryExt]),
 ];
 
 export const CAP_PRESETS: Record<
   string,
   {
     label: string;
+    tag?: string;
     font: string;
     color: string;
     color2: string;
@@ -162,10 +174,11 @@ export const CAP_PRESETS: Record<
   }
 > = {
   classico: {
-    label: "Clássico (branco com contorno)",
+    label: "Clássico TV (branco com contorno)",
+    tag: "Versátil",
     font: "Space Grotesk",
     color: "#ffffff",
-    color2: "#3ee6a8",
+    color2: "#38bdf8",
     style: "contorno",
     size: 6,
     words: 6,
@@ -177,10 +190,11 @@ export const CAP_PRESETS: Record<
     bgOpacity: 0.72,
   },
   shorts: {
-    label: "Shorts / Reels (amarelo, 2 palavras, pop)",
+    label: "Viral Shorts (amarelo, 2 palavras, pop)",
+    tag: "Reels / TikTok",
     font: "Anton",
     color: "#ffe14a",
-    color2: "#ffffff",
+    color2: "#38bdf8",
     style: "contorno",
     size: 9,
     words: 2,
@@ -191,8 +205,25 @@ export const CAP_PRESETS: Record<
     bgColor: "#000000",
     bgOpacity: 0.72,
   },
+  caixaKaraoke: {
+    label: "Hormozi Pill (caixa na palavra ativa)",
+    tag: "Destaque Ativo",
+    font: "Montserrat",
+    color: "#ffffff",
+    color2: "#8b5cf6",
+    style: "caixa-karaoke",
+    size: 8,
+    words: 3,
+    anim: "pop",
+    textCase: "upper",
+    strokeWidth: 12,
+    strokeColor: "#000000",
+    bgColor: "#8b5cf6",
+    bgOpacity: 0.92,
+  },
   karaoke: {
-    label: "Karaokê Dinâmico (destaque palavra por palavra)",
+    label: "Karaokê Fluido (palavra por palavra)",
+    tag: "Dinâmico",
     font: "Montserrat",
     color: "#ffffff",
     color2: "#3ee6a8",
@@ -207,7 +238,8 @@ export const CAP_PRESETS: Record<
     bgOpacity: 0.72,
   },
   neon: {
-    label: "Neon Brilhante (destaque noturno)",
+    label: "Neon Cyber (brilho luminoso)",
+    tag: "Destaque",
     font: "Syne",
     color: "#ffffff",
     color2: "#3ee6a8",
@@ -222,7 +254,8 @@ export const CAP_PRESETS: Record<
     bgOpacity: 0.72,
   },
   caixa: {
-    label: "Caixa escura (fundo atrás do texto)",
+    label: "Caixa Escura (fundo contrastado)",
+    tag: "Leitura Fácil",
     font: "Plus Jakarta Sans",
     color: "#ffffff",
     color2: "#ffe14a",
@@ -234,13 +267,14 @@ export const CAP_PRESETS: Record<
     strokeWidth: 0,
     strokeColor: "#000000",
     bgColor: "#0b0d11",
-    bgOpacity: 0.78,
+    bgOpacity: 0.8,
   },
   gradiente3d: {
     label: "Gradiente Vibrante + Contorno",
+    tag: "Moderno",
     font: "Poppins",
     color: "#ffffff",
-    color2: "#3ee6a8",
+    color2: "#38bdf8",
     style: "gradiente",
     size: 7.5,
     words: 3,
@@ -250,6 +284,38 @@ export const CAP_PRESETS: Record<
     strokeColor: "#091017",
     bgColor: "#000000",
     bgOpacity: 0.72,
+  },
+  bloco3d: {
+    label: "Impacto 3D (extrudado + sombra)",
+    tag: "Chamativo",
+    font: "Bangers",
+    color: "#ffffff",
+    color2: "#ff5c7a",
+    style: "3d",
+    size: 8.5,
+    words: 2,
+    anim: "pop",
+    textCase: "upper",
+    strokeWidth: 10,
+    strokeColor: "#141829",
+    bgColor: "#000000",
+    bgOpacity: 0.72,
+  },
+  podcast: {
+    label: "Podcast / Cinema Clean",
+    tag: "Minimalista",
+    font: "Inter",
+    color: "#f4f6fb",
+    color2: "#38bdf8",
+    style: "subtitulo",
+    size: 5,
+    words: 99,
+    anim: "fade",
+    textCase: "original",
+    strokeWidth: 0,
+    strokeColor: "#000000",
+    bgColor: "#090b12",
+    bgOpacity: 0.62,
   },
 };
 
@@ -387,19 +453,22 @@ export interface EditorState {
   cap: CaptionConfig;
   exp: ExportConfig;
   toastMsg: string | null;
-  exportResult: { blob: Blob; ext: string; label: string } | null;
+  exportResult: { blob: Blob; ext: string; label: string; previewBlob?: Blob } | null;
   missingMediaPrompt: { payload: SerializedProjectPayload; missing: SerializedProjectPayload["mediaMeta"] } | null;
 }
 
 export function createDefaultCap(): CaptionConfig {
   return {
     src: null,
-    mode: "script",
+    mode: "speech",
     lang: "pt-BR",
     script: "",
     fileText: "",
     fileName: "",
     shift: false,
+    autoPunctuate: true,
+    highlightKeywords: true,
+    keywords: [],
     words: 3,
     maxc: 30,
     font: "Space Grotesk",
@@ -519,7 +588,7 @@ class EditorEngine {
     customFonts: [],
     customFontRecords: [],
     cap: createDefaultCap(),
-    exp: { useRange: true, fmt: "fast", res: 1080, fps: 30, q: "alta", name: "video-freecutfast" },
+    exp: { useRange: true, fmt: "fast", codec: "h264", res: 1080, fps: 30, q: "alta", name: "video-freecutfast" },
     toastMsg: null,
     exportResult: null,
     missingMediaPrompt: null,
@@ -1772,17 +1841,19 @@ class EditorEngine {
     const relTop = -bh / 2;
     const topY = -((lines.length - 1) * lh) / 2;
 
-    if (t.style === "caixa") {
+    if (t.style === "caixa" || t.style === "subtitulo") {
       const [br, bg, bb] = hexRgb(t.bgColor || "#0b0d11");
-      ctx.fillStyle = `rgba(${br},${bg},${bb},${clamp(t.bgOpacity ?? 0.76, 0, 1)})`;
+      const boxOp = t.style === "subtitulo" ? clamp(t.bgOpacity ?? 0.6, 0, 1) : clamp(t.bgOpacity ?? 0.76, 0, 1);
+      const rad = t.style === "subtitulo" ? Math.min(bh / 2, px * 0.22) : Math.min(bh / 2, ((t.bgRadius ?? 12) / 40) * px);
+      ctx.fillStyle = `rgba(${br},${bg},${bb},${boxOp})`;
       ctx.beginPath();
-      ctx.roundRect(relLeft, relTop, bw, bh, Math.min(bh / 2, ((t.bgRadius ?? 12) / 40) * px));
+      ctx.roundRect(relLeft, relTop, bw, bh, rad);
       ctx.fill();
     }
 
-    if (t.style === "sombra") {
+    if (t.style === "sombra" || t.style === "subtitulo") {
       ctx.shadowColor = t.shadowColor || "rgba(0,0,0,0.85)";
-      ctx.shadowBlur = ((t.shadowBlur ?? 14) / 100) * px * 1.4;
+      ctx.shadowBlur = ((t.shadowBlur ?? 14) / 100) * px * (t.style === "subtitulo" ? 0.9 : 1.4);
       ctx.shadowOffsetX = px * 0.03;
       ctx.shadowOffsetY = px * 0.07;
     }
@@ -1793,12 +1864,29 @@ class EditorEngine {
     }
 
     const strokeW = ((t.strokeWidth ?? 12) / 100) * px * 1.2;
+    const isKaraokeStyle = t.style === "karaoke" || t.style === "caixa-karaoke";
+    const hasWordEmphasis = Boolean(t.words?.some((w) => w.emphasis));
 
-    if (t.style === "karaoke") {
+    if (isKaraokeStyle || hasWordEmphasis) {
       const allWords = displayRaw.trim().split(/\s+/).filter(Boolean);
-      const progress = clamp(lt / dur, 0, 0.9999);
-      const activeIdx = allWords.length ? Math.floor(progress * allWords.length) : -1;
+      let activeIdx = -1;
+      if (isKaraokeStyle && allWords.length) {
+        if (t.words && t.words.length === allWords.length) {
+          activeIdx = t.words.findIndex((w) => this.S.t >= w.start && this.S.t <= w.end);
+          if (activeIdx < 0) {
+            const passed = t.words.filter((w) => w.start <= this.S.t).length;
+            activeIdx = Math.max(0, Math.min(allWords.length - 1, passed - 1));
+          }
+        } else {
+          const progress = clamp(lt / dur, 0, 0.9999);
+          activeIdx = Math.floor(progress * allWords.length);
+        }
+      }
       let globalWordCursor = 0;
+
+      const [cr2, cg2, cb2] = hexRgb(t.color2 || "#8b5cf6");
+      const lum2 = (0.299 * cr2 + 0.587 * cg2 + 0.114 * cb2) / 255;
+      const pillTextCol = lum2 > 0.62 ? "#090b10" : "#ffffff";
 
       lines.forEach((line, li) => {
         const y = topY + li * lh;
@@ -1812,25 +1900,64 @@ class EditorEngine {
         ctx.textAlign = "left";
 
         words.forEach((w, wi) => {
-          const isCurrent = globalWordCursor === activeIdx;
-          const isSpoken = globalWordCursor < activeIdx;
+          const wordMeta = t.words?.[globalWordCursor];
+          const isEmphasized = Boolean(wordMeta?.emphasis);
+          const isCurrent = isKaraokeStyle && globalWordCursor === activeIdx;
+          const isSpoken = isKaraokeStyle && globalWordCursor < activeIdx;
           const wWidth = wordWidths[wi];
           const centerX = wx + wWidth / 2;
 
           ctx.save();
           if (isCurrent) {
             ctx.translate(centerX, y);
-            ctx.scale(1.12, 1.12);
+            ctx.scale(t.style === "caixa-karaoke" ? 1.07 : 1.12, t.style === "caixa-karaoke" ? 1.07 : 1.12);
             ctx.translate(-centerX, -y);
           }
-          if (strokeW > 0) {
+
+          if (t.style === "caixa-karaoke" && isCurrent) {
+            const pPadX = px * 0.22;
+            const pH = px * 1.18;
+            ctx.save();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = t.color2 || "#8b5cf6";
+            ctx.beginPath();
+            ctx.roundRect(wx - pPadX, y - pH / 2, wWidth + pPadX * 2, pH, Math.min(pH / 2, px * 0.22));
+            ctx.fill();
+            ctx.restore();
+          }
+
+          if (t.style === "3d") {
+            ctx.fillStyle = t.strokeColor || "#000000";
+            const steps = Math.max(3, Math.round(px * 0.08));
+            for (let s = steps; s >= 1; s--) {
+              this.drawSpacedText(ctx, w, wx + s * 1.1, y + s * 1.1, ls, "left", "fill");
+            }
+          }
+
+          if (
+            strokeW > 0 &&
+            (isKaraokeStyle || t.style === "contorno" || t.style === "gradiente" || t.style === "neon") &&
+            !(t.style === "caixa-karaoke" && isCurrent)
+          ) {
             ctx.lineJoin = "round";
             ctx.lineWidth = strokeW;
             ctx.strokeStyle = t.strokeColor || "#000000";
             this.drawSpacedText(ctx, w, wx, y, ls, "left", "stroke");
           }
-          ctx.fillStyle = isCurrent ? t.color2 || "#3ee6a8" : isSpoken ? t.color : t.color;
-          if (!isCurrent && !isSpoken) ctx.globalAlpha *= 0.78;
+
+          if (t.style === "caixa-karaoke" && isCurrent) {
+            ctx.fillStyle = pillTextCol;
+          } else if (t.style === "karaoke" && isCurrent) {
+            ctx.fillStyle = t.color2 || "#3ee6a8";
+          } else if (isEmphasized) {
+            ctx.fillStyle = t.color2 || "#38bdf8";
+          } else {
+            ctx.fillStyle = t.color;
+          }
+
+          if (t.style === "karaoke" && !isCurrent && !isSpoken && !isEmphasized) {
+            ctx.globalAlpha *= 0.78;
+          }
           this.drawSpacedText(ctx, w, wx, y, ls, "left", "fill");
           ctx.restore();
 
@@ -2736,13 +2863,9 @@ class EditorEngine {
 
   /* ---------- importação ---------- */
   async addFiles(files: FileList | File[]): Promise<void> {
-    const list = [...files].filter(
-      (f) =>
-        /^(video|audio|image)\//.test(f.type) ||
-        /\.(mp4|mov|webm|mkv|m4v|avi|mp3|wav|ogg|m4a|aac|flac|png|jpe?g|gif|webp)$/i.test(f.name)
-    );
+    const list = [...files].filter((f) => isSupportedMediaFile(f));
     if (!list.length) {
-      this.toast("Escolha arquivos de vídeo, áudio ou imagem.");
+      this.toast("Escolha arquivos de vídeo (MP4, MOV, MKV, AVI, WebM, MPEG, M4V, WMV, FLV, TS, MXF), áudio ou imagem.");
       return;
     }
     this.audioInit();
@@ -2751,7 +2874,7 @@ class EditorEngine {
       this.toast("Carregando " + f.name + "…");
       const m = await this.decodeFileToMediaItem(f, nid());
       if (!m) {
-        this.toast("Não consegui abrir " + f.name + ". Tente MP4, WebM, MP3 ou PNG.");
+        this.toast("Não consegui abrir " + f.name + ".");
         continue;
       }
       this.S.media.push(m);
@@ -2762,10 +2885,94 @@ class EditorEngine {
     if (n) this.toast(n + (n > 1 ? " arquivos adicionados" : " arquivo adicionado") + " à linha do tempo.");
   }
 
+  private async probeMediaInBackground(f: Blob, item: MediaItem): Promise<void> {
+    if (f.size > 120 * 1024 * 1024) return;
+    try {
+      const resp = await fetch("/api/media/probe", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": encodeURIComponent(item.name),
+        },
+        body: f,
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        container?: string;
+        videoCodec?: string;
+        audioCodec?: string;
+      };
+      if (data.container && !item.container) item.container = formatContainerLabel(data.container);
+      if (data.videoCodec) item.codec = formatCodecBadge(data.videoCodec);
+      if (data.audioCodec) item.audioCodec = data.audioCodec;
+      this.notify();
+    } catch {
+      // ignore probe errors
+    }
+  }
+
+  private async transcodeMediaOnServer(
+    f: Blob,
+    name: string
+  ): Promise<{ blob: Blob; container: string; codec: string; audioCodec: string } | null> {
+    try {
+      this.toast(`Convertendo ${name} para reprodução…`);
+      const resp = await fetch("/api/media/import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Filename": encodeURIComponent(name),
+        },
+        body: f,
+      });
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob.size) return null;
+      const srcContainer = decodeURIComponent(resp.headers.get("X-Source-Container") || detectFileExtension(name));
+      const srcCodec = decodeURIComponent(resp.headers.get("X-Source-Codec") || "");
+      const audioCodec = decodeURIComponent(resp.headers.get("X-Audio-Codec") || "");
+      return {
+        blob,
+        container: formatContainerLabel(srcContainer || detectFileExtension(name)),
+        codec: formatCodecBadge(srcCodec),
+        audioCodec,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async probeElementMedia(url: string): Promise<{ ok: boolean; dur: number; w: number; h: number }> {
+    const v = document.createElement("video");
+    v.preload = "auto";
+    v.playsInline = true;
+    v.src = url;
+    return await new Promise((res) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        v.onloadedmetadata = null;
+        v.onerror = null;
+        res({
+          ok,
+          dur: v.duration,
+          w: v.videoWidth,
+          h: v.videoHeight,
+        });
+      };
+      const timer = setTimeout(() => done(false), 5000);
+      v.onloadedmetadata = () => done(true);
+      v.onerror = () => done(false);
+    });
+  }
+
   private async decodeFileToMediaItem(f: File | Blob, id: string, overrideName?: string): Promise<MediaItem | null> {
     const name = overrideName || (f instanceof File ? f.name : "mídia");
+    const ext = detectFileExtension(name);
     const url = URL.createObjectURL(f);
-    const isImg = /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp)$/i.test(name);
+    const isImg = /^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(name);
     if (isImg) {
       const img = new Image();
       img.src = url;
@@ -2773,22 +2980,67 @@ class EditorEngine {
         () => true,
         () => false
       );
-      if (ok) return { id, name, url, kind: "image", img, dur: Infinity, w: img.naturalWidth, h: img.naturalHeight, file: f };
+      if (ok) {
+        return {
+          id,
+          name,
+          url,
+          kind: "image",
+          img,
+          dur: Infinity,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          file: f,
+          container: ext ? ext.toUpperCase() : "IMG",
+        };
+      }
       URL.revokeObjectURL(url);
       return null;
     }
-    const v = document.createElement("video");
-    v.preload = "auto";
-    v.playsInline = true;
-    v.src = url;
-    const ok = await new Promise<boolean>((res) => {
-      v.onloadedmetadata = () => res(true);
-      v.onerror = () => res(false);
-    });
-    if (ok && isFinite(v.duration)) {
-      return { id, name, url, kind: v.videoWidth ? "video" : "audio", dur: v.duration, w: v.videoWidth, h: v.videoHeight, file: f };
+
+    const isVideoExt = isKnownVideoExtension(name);
+    const native = await this.probeElementMedia(url);
+    const nativePlayable = native.ok && isFinite(native.dur) && (!isVideoExt || native.w > 0);
+    if (nativePlayable) {
+      const item: MediaItem = {
+        id,
+        name,
+        url,
+        kind: native.w ? "video" : "audio",
+        dur: native.dur,
+        w: native.w,
+        h: native.h,
+        file: f,
+        container: formatContainerLabel(ext),
+      };
+      void this.probeMediaInBackground(f, item);
+      return item;
     }
+
     URL.revokeObjectURL(url);
+
+    // Server-side FFmpeg fallback for MKV, AVI, WMV, FLV, TS, MXF, MPEG, MOV (ProRes/DNxHR/HEVC), etc.
+    const converted = await this.transcodeMediaOnServer(f, name);
+    if (!converted) return null;
+
+    const convUrl = URL.createObjectURL(converted.blob);
+    const convProbe = await this.probeElementMedia(convUrl);
+    if (convProbe.ok && isFinite(convProbe.dur)) {
+      return {
+        id,
+        name,
+        url: convUrl,
+        kind: convProbe.w ? "video" : "audio",
+        dur: convProbe.dur,
+        w: convProbe.w,
+        h: convProbe.h,
+        file: converted.blob,
+        container: converted.container || formatContainerLabel(ext),
+        codec: converted.codec,
+        audioCodec: converted.audioCodec,
+      };
+    }
+    URL.revokeObjectURL(convUrl);
     return null;
   }
 
@@ -2845,6 +3097,9 @@ class EditorEngine {
         h: m.h,
         size: m.file ? m.file.size : 0,
         type: m.file ? m.file.type : "",
+        container: m.container,
+        codec: m.codec,
+        audioCodec: m.audioCodec,
         dataUrl,
       });
     }
@@ -2965,6 +3220,9 @@ class EditorEngine {
       if (blob) {
         const item = await this.decodeFileToMediaItem(blob, meta.id, meta.name);
         if (item) {
+          if (meta.container) item.container = meta.container;
+          if (meta.codec) item.codec = meta.codec;
+          if (meta.audioCodec) item.audioCodec = meta.audioCodec;
           restoredMedia.push(item);
           this.analyze(item);
           continue;
@@ -2980,6 +3238,9 @@ class EditorEngine {
         w: meta.w,
         h: meta.h,
         file: new Blob([]),
+        container: meta.container,
+        codec: meta.codec,
+        audioCodec: meta.audioCodec,
         missing: true,
       });
     }
@@ -3001,7 +3262,7 @@ class EditorEngine {
     this.S.clips = (payload.clips || []).map((c) => ({ ...c, sharp: c.sharp ?? 0 }));
     this.S.texts = (payload.texts || []).map((t) => ({ ...createDefaultTextOverlay(), ...t }));
     this.S.cap = { ...createDefaultCap(), ...(payload.cap || {}) };
-    this.S.exp = { ...this.S.exp, ...(payload.exp || {}) };
+    this.S.exp = { ...this.S.exp, ...(payload.exp || {}), codec: payload.exp?.codec || "h264" };
     this.S.sel = null;
     this.S.msel = [];
     this.hist = { u: [], r: [] };
@@ -3205,8 +3466,21 @@ class EditorEngine {
     const m = this.mediaOf(c);
     if (!m) return [{ a: c.a, b: c.b }];
     const ab = await this.decodeMedia(m),
-      sr = ab.sampleRate,
-      d = ab.getChannelData(0);
+      sr = ab.sampleRate;
+    let d = ab.getChannelData(0);
+    if (ab.numberOfChannels > 1) {
+      let bestE = -1;
+      for (let ch = 0; ch < ab.numberOfChannels; ch++) {
+        const chData = ab.getChannelData(ch);
+        let e = 0;
+        const step = Math.max(1, Math.floor(chData.length / 4000));
+        for (let k = 0; k < chData.length; k += step) e += chData[k] * chData[k];
+        if (e > bestE) {
+          bestE = e;
+          d = chData;
+        }
+      }
+    }
     const i0 = Math.max(0, Math.floor(c.a * sr)),
       i1 = Math.min(d.length, Math.floor(c.b * sr)),
       win = Math.round(sr * 0.02),
@@ -3248,7 +3522,20 @@ class EditorEngine {
     return sg.map((q) => ({ start: c.s + (q.a - c.a) / c.spd, end: c.s + (q.b - c.a) / c.spd }));
   }
 
-  alignWords(words: string[], segs: Array<{ start: number; end: number }>) {
+  private normalizeToken(w: string): string {
+    return w
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  }
+
+  alignWords(
+    words: string[],
+    segs: Array<{ start: number; end: number }>,
+    keywords: string[] = []
+  ): CaptionWord[] {
+    const kwSet = new Set(keywords.map((k) => this.normalizeToken(k)).filter(Boolean));
     const wt = words.map((w) => w.length + 1),
       W = wt.reduce((a, b) => a + b, 0),
       D = segs.reduce((a, q) => a + (q.end - q.start), 0);
@@ -3261,23 +3548,34 @@ class EditorEngine {
       }
       return { t: segs[segs.length - 1].end, i: segs.length - 1 };
     };
-    const out: Array<{ text: string; start: number; end: number }> = [];
+    const out: CaptionWord[] = [];
     let cum = 0;
     for (let k = 0; k < words.length; k++) {
       const a = pos((cum / W) * D),
         b = pos(((cum + wt[k]) / W) * D);
-      out.push({ text: words[k], start: a.t, end: b.i === a.i ? b.t : segs[a.i].end });
+      const token = this.normalizeToken(words[k]);
+      out.push({
+        text: words[k],
+        start: a.t,
+        end: b.i === a.i ? b.t : segs[a.i].end,
+        emphasis: token.length >= 2 && kwSet.has(token),
+      });
       cum += wt[k];
     }
     return out;
   }
 
-  chunkWords(ws: Array<{ text: string; start: number; end: number }>, N: number, maxc: number) {
-    const chunks: Array<{ start: number; end: number; text: string }> = [];
-    let cur: typeof ws = [];
+  chunkWords(ws: CaptionWord[], N: number, maxc: number) {
+    const chunks: Array<{ start: number; end: number; text: string; words: CaptionWord[] }> = [];
+    let cur: CaptionWord[] = [];
     const flush = () => {
       if (cur.length) {
-        chunks.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map((x) => x.text).join(" ") });
+        chunks.push({
+          start: cur[0].start,
+          end: cur[cur.length - 1].end,
+          text: cur.map((x) => x.text).join(" "),
+          words: cur.map((x) => ({ ...x })),
+        });
         cur = [];
       }
     };
@@ -3292,19 +3590,59 @@ class EditorEngine {
     return chunks;
   }
 
-  splitSeg(seg: { start: number; end: number; text: string }, N: number, maxc: number) {
+  splitSeg(seg: { start: number; end: number; text: string }, N: number, maxc: number, keywords: string[] = []) {
+    const kwSet = new Set(keywords.map((k) => this.normalizeToken(k)).filter(Boolean));
     const words = seg.text.split(/\s+/).filter(Boolean);
-    if (N >= 99 && seg.text.length <= maxc) return [seg];
     const wt = words.map((w) => w.length + 1),
       W = wt.reduce((a, b) => a + b, 0),
       dur = seg.end - seg.start,
-      ws: Array<{ text: string; start: number; end: number }> = [];
+      ws: CaptionWord[] = [];
     let cum = 0;
     for (let i = 0; i < words.length; i++) {
-      ws.push({ text: words[i], start: seg.start + (cum / W) * dur, end: seg.start + ((cum + wt[i]) / W) * dur });
+      const token = this.normalizeToken(words[i]);
+      ws.push({
+        text: words[i],
+        start: seg.start + (cum / W) * dur,
+        end: seg.start + ((cum + wt[i]) / W) * dur,
+        emphasis: token.length >= 2 && kwSet.has(token),
+      });
       cum += wt[i];
     }
+    if (N >= 99 && seg.text.length <= maxc) {
+      return [{ start: seg.start, end: seg.end, text: seg.text, words: ws }];
+    }
     return this.chunkWords(ws, N, maxc);
+  }
+
+  ensureCaptionWords(t: TextOverlay): CaptionWord[] {
+    const tokens = String(t.text || "").trim().split(/\s+/).filter(Boolean);
+    if (t.words && t.words.length === tokens.length) {
+      return t.words.map((w, idx) => ({ ...w, text: tokens[idx] }));
+    }
+    const dur = Math.max(0.2, t.end - t.start);
+    const step = tokens.length ? dur / tokens.length : dur;
+    const kwSet = new Set((this.S.cap.keywords || []).map((k) => this.normalizeToken(k)).filter(Boolean));
+    return tokens.map((word, idx) => {
+      const prev = t.words?.[idx];
+      return {
+        text: word,
+        start: t.start + idx * step,
+        end: t.start + (idx + 1) * step,
+        emphasis: prev?.emphasis ?? kwSet.has(this.normalizeToken(word)),
+      };
+    });
+  }
+
+  toggleCaptionWordEmphasis(textId: string, wordIdx: number): void {
+    const t = this.S.texts.find((x) => x.id === textId);
+    if (!t) return;
+    this.checkpoint();
+    const words = this.ensureCaptionWords(t);
+    if (words[wordIdx]) {
+      words[wordIdx].emphasis = !words[wordIdx].emphasis;
+      t.words = words;
+      this.notify();
+    }
   }
 
   private encodeWavChunkBase64(
@@ -3324,28 +3662,57 @@ class EditorEngine {
     const channels: Float32Array[] = [];
     for (let ch = 0; ch < numCh; ch++) channels.push(ab.getChannelData(ch));
 
-    const pcm = new Int16Array(outLen);
+    // Pick channel with highest RMS energy to avoid stereo phase cancellation or silent-channel halving
+    let bestCh = 0;
+    if (numCh > 1) {
+      let bestEnergy = -1;
+      const stride = Math.max(1, Math.floor(srcLen / 4000));
+      for (let ch = 0; ch < numCh; ch++) {
+        const d = channels[ch];
+        let e = 0;
+        for (let i = i0; i < i1; i += stride) {
+          const v = d[i];
+          e += v * v;
+        }
+        if (e > bestEnergy) {
+          bestEnergy = e;
+          bestCh = ch;
+        }
+      }
+    }
+
+    const monoFloat = new Float32Array(outLen);
     const step = sr / targetSr;
+    const dBest = channels[bestCh];
     let peak = 0;
+    let sumSq = 0;
 
     for (let i = 0; i < outLen; i++) {
       const srcPos = i0 + i * step;
       const idx = Math.floor(srcPos);
       const frac = srcPos - idx;
       const idx2 = Math.min(ab.length - 1, idx + 1);
-      let sample = 0;
-      for (let ch = 0; ch < numCh; ch++) {
-        const d = channels[ch];
-        sample += d[idx] * (1 - frac) + d[idx2] * frac;
-      }
-      sample /= numCh;
+      const sample = dBest[idx] * (1 - frac) + dBest[idx2] * frac;
+      monoFloat[i] = sample;
+      sumSq += sample * sample;
       const abs = Math.abs(sample);
       if (abs > peak) peak = abs;
-      const clamped = Math.max(-1, Math.min(1, sample));
-      pcm[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
     }
 
-    if (peak < 0.0015) return { silent: true, base64: "" };
+    if (peak < 0.00025) return { silent: true, base64: "" };
+
+    // RMS-based gain normalization with soft limiter so quiet speech stays loud even with transient peaks
+    const rms = Math.sqrt(sumSq / outLen);
+    const rmsGain = rms > 0.0002 ? 0.18 / rms : 1;
+    const peakGain = peak > 0 ? 0.92 / peak : 1;
+    const gain = Math.min(40, Math.max(peakGain, rmsGain));
+    const pcm = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const amplified = monoFloat[i] * gain;
+      const soft = Math.abs(amplified) > 0.85 ? Math.tanh(amplified) : amplified;
+      const clamped = Math.max(-1, Math.min(1, soft));
+      pcm[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    }
 
     const dataBytes = pcm.byteLength;
     const buf = new ArrayBuffer(44 + dataBytes);
@@ -3383,8 +3750,9 @@ class EditorEngine {
     c: Clip,
     lang: string,
     onStatus: (s: string) => void,
-    ctl: { cancel: boolean }
-  ): Promise<string> {
+    ctl: { cancel: boolean },
+    options?: { autoPunctuate?: boolean; identifyWords?: boolean }
+  ): Promise<{ text: string; keywords: string[]; reason?: string }> {
     const m = this.mediaOf(c);
     if (!m) throw new Error("Clipe sem arquivo de mídia.");
     if (ctl.cancel) throw new Error("cancel");
@@ -3401,14 +3769,43 @@ class EditorEngine {
     const end = Math.min(ab.duration, c.b);
     if (end - start < 0.15) throw new Error("O trecho selecionado é curto demais.");
 
-    const CHUNK_SEC = 120;
+    // Prefer padded active speech intervals so silent intros don't confuse transcription
+    let rawIntervals: Array<[number, number]> = [];
+    try {
+      const detected = await this.detectSpeechSrc(c);
+      for (const seg of detected) {
+        const sa = Math.max(start, seg.a - 0.35);
+        const sb = Math.min(end, seg.b + 0.35);
+        if (sb - sa < 0.2) continue;
+        const last = rawIntervals[rawIntervals.length - 1];
+        if (last && sa - last[1] <= 2.5 && sb - last[0] <= 45) {
+          last[1] = Math.max(last[1], sb);
+        } else {
+          rawIntervals.push([sa, sb]);
+        }
+      }
+    } catch {
+      rawIntervals = [];
+    }
+
+    if (!rawIntervals.length) {
+      rawIntervals = [[start, end]];
+    }
+
+    const CHUNK_SEC = 45;
     const ranges: Array<[number, number]> = [];
-    for (let t = start; t < end; t += CHUNK_SEC) {
-      ranges.push([t, Math.min(end, t + CHUNK_SEC)]);
+    for (const [ia, ib] of rawIntervals) {
+      for (let t = ia; t < ib; t += CHUNK_SEC) {
+        ranges.push([t, Math.min(ib, t + CHUNK_SEC)]);
+      }
     }
 
     const transcripts: string[] = [];
+    const keywordsSet = new Set<string>();
     let hasAudibleAudio = false;
+    let lastReason = "";
+    const autoPunctuate = options?.autoPunctuate ?? this.S.cap.autoPunctuate;
+    const identifyWords = options?.identifyWords ?? this.S.cap.highlightKeywords;
 
     for (let idx = 0; idx < ranges.length; idx++) {
       if (ctl.cancel) throw new Error("cancel");
@@ -3419,8 +3816,8 @@ class EditorEngine {
 
       onStatus(
         ranges.length > 1
-          ? `Reconhecendo fala (${idx + 1}/${ranges.length})…`
-          : "Reconhecendo fala do áudio…"
+          ? `Reconhecendo fala e pontuando (${idx + 1}/${ranges.length})…`
+          : "Reconhecendo fala, pontuando e identificando palavras…"
       );
 
       const abort = new AbortController();
@@ -3436,15 +3833,29 @@ class EditorEngine {
             audioBase64: wav.base64,
             mimeType: "audio/wav",
             lang,
+            autoPunctuate,
+            identifyWords,
           }),
           signal: abort.signal,
         });
-        const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          text?: string;
+          keywords?: string[];
+          reason?: string;
+          error?: string;
+        };
         if (!res.ok) {
           throw new Error(data.error || `Falha no servidor (${res.status}).`);
         }
         if (data.text && data.text.trim()) {
           transcripts.push(data.text.trim());
+        } else if (data.reason) {
+          lastReason = data.reason;
+        }
+        if (Array.isArray(data.keywords)) {
+          for (const kw of data.keywords) {
+            if (typeof kw === "string" && kw.trim()) keywordsSet.add(kw.trim());
+          }
         }
       } catch (err: unknown) {
         if (ctl.cancel || (err instanceof DOMException && err.name === "AbortError")) {
@@ -3459,7 +3870,36 @@ class EditorEngine {
     if (!hasAudibleAudio) {
       throw new Error("O áudio deste clipe está em silêncio.");
     }
-    return transcripts.join(" ").replace(/\s+/g, " ").trim();
+    return {
+      text: transcripts.join(" ").replace(/\s+/g, " ").trim(),
+      keywords: Array.from(keywordsSet),
+      reason: lastReason || undefined,
+    };
+  }
+
+  async smartFormatScript(
+    text: string,
+    lang: string,
+    autoPunctuate = true,
+    identifyWords = true
+  ): Promise<{ text: string; keywords: string[] }> {
+    const res = await fetch("/api/smart-text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, lang, autoPunctuate, identifyWords }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      text?: string;
+      keywords?: string[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Erro ao analisar texto (${res.status}).`);
+    }
+    return {
+      text: (data.text || text).trim(),
+      keywords: Array.isArray(data.keywords) ? data.keywords : [],
+    };
   }
 
   capsAsSrt(): string {
@@ -3731,12 +4171,15 @@ class EditorEngine {
     const E = this.S.exp,
       R = this.expRange(),
       D = R.b - R.a;
-    if (E.fmt !== "fast") return { secs: D + 2, rt: true };
+    const canFast = Boolean(this.pickMime("fast", E.res));
+    if (!canFast) return { secs: D + 2, rt: true };
     const d = this.dims(E.res),
       mp = (d[0] * d[1]) / 1e6,
       k = this.getCal() || 12,
       frames = D * E.fps;
-    return { secs: (frames * (3 + k * mp * this.layerLoad())) / 1000 + 1 + D * 0.08, rt: false, cal: !!this.getCal() };
+    const needsTranscode = E.fmt !== "fast" && !(E.fmt === "mp4" && E.codec === "h264");
+    const extra = needsTranscode ? Math.max(2, D * 0.25) : 0;
+    return { secs: (frames * (3 + k * mp * this.layerLoad())) / 1000 + 1 + D * 0.08 + extra, rt: false, cal: !!this.getCal() };
   }
   private updateEta(): void {
     if (!this.S.expT0) return;
@@ -3770,7 +4213,7 @@ class EditorEngine {
         "video/mp4",
       ];
     if (fm === "webm-h264") return ["video/webm;codecs=h264,opus", "video/webm;codecs=avc1,opus"];
-    if (fm === "vp9") return ["video/webm;codecs=vp9,opus"];
+    if (fm === "vp9" || fm === "webm") return ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
     return ["video/webm;codecs=vp8,opus", "video/webm"];
   }
   pickMime(fm: string, hh: number): string {
@@ -3783,6 +4226,7 @@ class EditorEngine {
         ? "fast"
         : "";
     }
+    if (getFormatSpec(fm)) return "server";
     if (typeof MediaRecorder === "undefined") return "";
     return this.mimeCandidates(fm, hh).find((m) => MediaRecorder.isTypeSupported(m)) || "";
   }
@@ -4067,26 +4511,118 @@ class EditorEngine {
 
   async runExport(): Promise<void> {
     if (!this.cv) return;
-    if (this.S.exp.fmt === "fast") {
-      await this.runFast();
+    const E = this.S.exp;
+    const d = this.dims(E.res);
+    const tStart = performance.now();
+
+    const fmtSpec = getFormatSpec(E.fmt);
+    const targetFormatId: VideoFormatId = fmtSpec ? fmtSpec.id : "mp4";
+    const targetCodec: VideoCodecId = fmtSpec ? getBestCodecForFormat(targetFormatId, E.codec) : "h264";
+    const codecSpec = getCodecSpec(targetCodec);
+    const isDirectFastMp4 = E.fmt === "fast" || (targetFormatId === "mp4" && targetCodec === "h264");
+    const targetLabel =
+      E.fmt === "fast"
+        ? "MP4 · H.264 / AVC rápido"
+        : `${fmtSpec?.name || targetFormatId.toUpperCase()} · ${codecSpec?.name || targetCodec.toUpperCase()}`;
+
+    let intermediate: { blob: Blob; ext: "mp4" | "webm" } | null = null;
+    if (this.pickMime("fast", d[1])) {
+      const fastBlob = await this.renderFastIntermediate(targetLabel, !isDirectFastMp4);
+      if (fastBlob) intermediate = { blob: fastBlob, ext: "mp4" };
+    }
+    if (this.S.cancel) {
+      this.toast("Exportação cancelada.");
       return;
     }
-    const E = this.S.exp,
-      d = this.dims(E.res),
-      mime = this.pickMime(E.fmt, d[1]);
-    if (!mime) {
-      this.toast("Esse formato não está disponível neste navegador.");
+
+    if (!intermediate) {
+      intermediate = await this.recordRealtimeIntermediate(targetLabel, d);
+    }
+    if (this.S.cancel) {
+      this.toast("Exportação cancelada.");
       return;
     }
+    if (!intermediate || !intermediate.blob.size) {
+      this.toast("Não foi possível renderizar o vídeo. Tente outra qualidade ou resolução.");
+      return;
+    }
+
+    // If target is already MP4 H.264 and intermediate is MP4 H.264, return immediately
+    if (isDirectFastMp4 && intermediate.ext === "mp4") {
+      this.S.lastDur = (performance.now() - tStart) / 1000;
+      this.S.exportResult = {
+        blob: intermediate.blob,
+        ext: "mp4",
+        label: targetLabel,
+      };
+      this.notify();
+      return;
+    }
+
+    // Otherwise transcode via server FFmpeg to the requested container & codec
+    try {
+      this.S.exporting = true;
+      this.S.expInfo = `Codificando ${targetLabel} · ${d[0]}×${d[1]} · ${E.fps} fps`;
+      this.S.expEta = "Transcodificando contêiner e codec…";
+      this.S.expProgress = 96;
+      this.notify();
+
+      const resp = await fetch("/api/media/export", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Format": targetFormatId,
+          "X-Codec": targetCodec,
+          "X-Quality": E.q,
+          "X-Fps": String(E.fps),
+          "X-Source-Ext": intermediate.ext,
+        },
+        body: intermediate.blob,
+      });
+
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        throw new Error(errText || `Falha HTTP ${resp.status}`);
+      }
+
+      const finalBlob = await resp.blob();
+      if (!finalBlob.size) throw new Error("Arquivo exportado vazio.");
+      const outExt = resp.headers.get("X-Export-Ext") || fmtSpec?.primaryExt || "mp4";
+      this.S.lastDur = (performance.now() - tStart) / 1000;
+      this.S.exportResult = {
+        blob: finalBlob,
+        ext: outExt,
+        label: targetLabel,
+        previewBlob: intermediate.ext === "mp4" && outExt !== "mp4" && outExt !== "webm" ? intermediate.blob : undefined,
+      };
+    } catch (err) {
+      console.error("Transcode export error:", err);
+      this.toast(`Erro ao codificar para ${targetLabel}. Verifique os logs ou tente MP4 H.264.`);
+    } finally {
+      this.S.exporting = false;
+      this.S.expProgress = 0;
+      this.notify();
+    }
+  }
+
+  private async recordRealtimeIntermediate(
+    targetLabel: string,
+    d: [number, number]
+  ): Promise<{ blob: Blob; ext: "mp4" | "webm" } | null> {
+    if (!this.cv || typeof MediaRecorder === "undefined") return null;
+    const E = this.S.exp;
+    const mp4Mime = this.mimeCandidates("mp4", d[1]).find((m) => MediaRecorder.isTypeSupported(m));
+    const webmMime = this.mimeCandidates("vp9", d[1]).find((m) => MediaRecorder.isTypeSupported(m));
+    const mime = mp4Mime || webmMime;
+    if (!mime) return null;
+
     this.S.lastHw = null;
-    const f = FMTS.find((x) => x[0] === E.fmt)!,
-      tStart = performance.now();
     this.pause();
     this.audioInit();
     if (this.AC) await this.AC.resume().catch(() => {});
     this.S.exporting = true;
     this.S.cancel = false;
-    this.S.expInfo = `${f[1]} · ${d[0]}×${d[1]} · ${E.fps} fps`;
+    this.S.expInfo = `${targetLabel} · ${d[0]}×${d[1]} · ${E.fps} fps`;
     this.S.expProgress = 0;
     this.S.expEta = "Preparando…";
     this.S.expT0 = null;
@@ -4105,7 +4641,11 @@ class EditorEngine {
     try {
       stream = this.cv.captureStream(E.fps);
       if (this.DEST) this.DEST.stream.getAudioTracks().forEach((tr) => stream!.addTrack(tr));
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: this.vbitrate(E.res, E.fps, E.q), audioBitsPerSecond: 192000 });
+      const rec = new MediaRecorder(stream, {
+        mimeType: mime,
+        videoBitsPerSecond: this.vbitrate(E.res, E.fps, E.q),
+        audioBitsPerSecond: 192000,
+      });
       rec.ondataavailable = (e) => {
         if (e.data && e.data.size) chunks.push(e.data);
       };
@@ -4126,7 +4666,7 @@ class EditorEngine {
       await stopped;
       done = true;
     } catch {
-      this.toast("Não foi possível gravar neste formato. Tente outro.");
+      return null;
     } finally {
       if (stream) stream.getTracks().forEach((tr) => tr.stop());
       if (this.SPK) this.SPK.gain.value = 1;
@@ -4136,29 +4676,19 @@ class EditorEngine {
       this.applySize();
       this.notify();
     }
-    if (!done) return;
-    if (this.S.cancel) {
-      this.toast("Exportação cancelada.");
-      return;
-    }
+    if (!done || this.S.cancel) return null;
     const blob = new Blob(chunks, { type: mime.split(";")[0] });
-    if (!blob.size) {
-      this.toast("A gravação saiu vazia. Tente de novo.");
-      return;
-    }
-    this.S.lastDur = (performance.now() - tStart) / 1000;
-    this.S.exportResult = { blob, ext: f[2], label: f[1] };
-    this.notify();
+    if (!blob.size) return null;
+    return { blob, ext: mime.includes("mp4") ? "mp4" : "webm" };
   }
 
-  private async runFast(): Promise<void> {
-    if (!this.cv || !window.Mp4Muxer) return;
+  private async renderFastIntermediate(targetLabel: string, asIntermediate: boolean): Promise<Blob | null> {
+    if (!this.cv || !window.Mp4Muxer) return null;
     const E = this.S.exp,
       d = this.dims(E.res),
       W = d[0],
       H = d[1],
       fps = E.fps;
-    const tStart = performance.now();
     this.pause();
     this.S.exporting = true;
     this.S.cancel = false;
@@ -4170,7 +4700,7 @@ class EditorEngine {
       nFrames = Math.max(1, Math.round((R_.b - R_.a) * fps));
     this.S.expA = tA;
     this.S.expB = R_.b;
-    this.S.expInfo = `MP4 H.264 rápido · ${W}×${H} · ${fps} fps`;
+    this.S.expInfo = `${targetLabel} · ${W}×${H} · ${fps} fps`;
     this.S.expProgress = 0;
     this.S.expEta = "Preparando…";
     this.S.expT0 = null;
@@ -4195,11 +4725,12 @@ class EditorEngine {
     let blob: Blob | null = null;
     try {
       const lvl = H > 1088 || W > 1920 ? "640033" : fps > 30 && H > 720 ? "64002a" : H > 720 ? "640028" : "64001f";
+      const baseRate = this.vbitrate(E.res, fps, asIntermediate ? "maxima" : E.q);
       const base: VideoEncoderConfig = {
         codec: "avc1." + lvl,
         width: W,
         height: H,
-        bitrate: this.vbitrate(E.res, fps, E.q),
+        bitrate: baseRate,
         framerate: fps,
         avc: { format: "avc" },
       };
@@ -4236,10 +4767,10 @@ class EditorEngine {
           // ignore
         }
       }
-      this.S.expInfo = `MP4 H.264 rápido · ${W}×${H} · ${fps} fps · preparando o áudio…`;
+      this.S.expInfo = `${targetLabel} · ${W}×${H} · ${fps} fps · preparando o áudio…`;
       this.notify();
       const abuf = acfg ? await this.renderAudio(total) : null;
-      this.S.expInfo = `MP4 H.264 rápido · ${W}×${H} · ${fps} fps`;
+      this.S.expInfo = `${targetLabel} · ${W}×${H} · ${fps} fps`;
       if (this.S.cancel) throw new Error("cancel");
       const target = new window.Mp4Muxer.ArrayBufferTarget();
       const muxer = new window.Mp4Muxer.Muxer({
@@ -4322,17 +4853,9 @@ class EditorEngine {
       if (fail) throw fail;
       muxer.finalize();
       ok = true;
-      this.S.lastDur = (performance.now() - tStart) / 1000;
       blob = new Blob([target.buffer], { type: "video/mp4" });
     } catch (e) {
-      if (!this.S.cancel) {
-        console.error(e);
-        if (String((e as Error)?.message) === "noh264") {
-          this.toast("Este navegador não tem codificador H.264 pelo WebCodecs. Use MP4 · H.264 comum.");
-        } else {
-          this.toast("A exportação rápida falhou. Tente o formato MP4 · H.264 comum.");
-        }
-      }
+      if (!this.S.cancel) console.warn("Fast intermediate render fallback:", e);
     } finally {
       cleanup();
       if (this.S.fastIt) {
@@ -4362,16 +4885,7 @@ class EditorEngine {
       this.syncMedia();
       this.notify();
     }
-    if (this.S.cancel) {
-      this.toast("Exportação cancelada.");
-      return;
-    }
-    if (!ok || !blob || !blob.size) {
-      if (ok) this.toast("A gravação saiu vazia. Tente de novo.");
-      return;
-    }
-    this.S.exportResult = { blob, ext: "mp4", label: "MP4 · H.264 rápido" };
-    this.notify();
+    return ok && blob && blob.size ? blob : null;
   }
 }
 
